@@ -1,0 +1,15 @@
+node_modules/
+.env
+# WhatsApp session keys: full access to the bot's account. Never commit.
+auth/
+state.json
+pairing-code.txt
+qr.png
+bin/
+# Messages from the WhatsApp groups the bot is in (a year of other people's text).
+groups/
+# The log quotes private messages and the names of people searched for.
+bot.log
+*.log
+# Machine-specific path to SecondCoach; mcp.example.json is the template.
+mcp.json
