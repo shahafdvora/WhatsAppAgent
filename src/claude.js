@@ -17,9 +17,10 @@ const TURN_TIMEOUT_MS = 6 * 60 * 1000;
 const AGENT_ARGS = [
   '--mcp-config', MCP_CONFIG,
   '--strict-mcp-config',
-  // No built-in tools at all (no Bash, no file edits): only the fit-agent.
+  // No built-in tools at all (no Bash, no file edits): only the fit-agent and
+  // the intake-analysis agent (Mentally_Coach).
   '--tools', '',
-  '--allowedTools', 'mcp__shahaf-fit-agent',
+  '--allowedTools', 'mcp__shahaf-fit-agent', 'mcp__mentally-coach',
   '--append-system-prompt-file', PROMPT_FILE,
 ];
 

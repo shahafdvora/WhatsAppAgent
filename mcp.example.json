@@ -2,7 +2,15 @@
   "mcpServers": {
     "shahaf-fit-agent": {
       "command": "node",
-      "args": ["../SecondCoach/src/index.js"]
+      "args": [
+        "../SecondCoach/src/index.js"
+      ]
+    },
+    "mentally-coach": {
+      "command": "node",
+      "args": [
+        "../Mentally_Coach/src/index.js"
+      ]
     }
   }
 }

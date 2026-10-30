@@ -37,8 +37,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
 const STATE_FILE = path.join(ROOT, 'state.json');
 const QR_FILE = path.join(ROOT, 'qr.png');
-// Only charts produced by the fit-agent may be sent as images.
+// Only files the agents produce may be sent: fit-agent charts (PNG) and
+// Mentally_Coach diagnosis reports (PNG and PDF).
 const CHARTS_DIR = path.resolve(ROOT, '..', 'SecondCoach', 'charts');
+const REPORTS_DIR = path.resolve(ROOT, '..', 'Mentally_Coach', 'output', 'reports');
+const SENDABLE = [
+  { dir: CHARTS_DIR, exts: ['.png'] },
+  { dir: REPORTS_DIR, exts: ['.png', '.pdf'] },
+];
 const MAX_CHUNK = 3500;
 
 // 05x-xxxxxxx and 9725x-xxxxxxx both normalize to 9725xxxxxxxx.
@@ -114,9 +120,14 @@ function textOf(message) {
 
 function splitReply(reply) {
   const images = [];
+  const files = [];
   const text = reply
     .replace(/\[\[IMAGE:\s*([^\]]+?)\s*\]\]/g, (_, p) => {
       images.push(p);
+      return '';
+    })
+    .replace(/\[\[FILE:\s*([^\]]+?)\s*\]\]/g, (_, p) => {
+      files.push(p);
       return '';
     })
     .trim();
@@ -127,13 +138,19 @@ function splitReply(reply) {
     chunks.push(rest.slice(0, cut).trim());
     rest = rest.slice(cut).trim();
   }
-  return { chunks: chunks.filter(Boolean), images };
+  return { chunks: chunks.filter(Boolean), images, files };
 }
 
-function safeChartPath(p) {
+// A path the agent asked to send, if it sits in an allowed folder with an
+// allowed extension. Anything else (a planted path, a key file) is refused.
+function safeOutputPath(p, ext) {
   const full = path.resolve(p);
-  const inCharts = full.toLowerCase().startsWith(CHARTS_DIR.toLowerCase() + path.sep);
-  return inCharts && full.toLowerCase().endsWith('.png') && fs.existsSync(full) ? full : null;
+  const lower = full.toLowerCase();
+  if (!lower.endsWith(ext) || !fs.existsSync(full)) return null;
+  const ok = SENDABLE.some(
+    ({ dir, exts }) => exts.includes(ext) && lower.startsWith(dir.toLowerCase() + path.sep),
+  );
+  return ok ? full : null;
 }
 
 // The bot reads groups but must never write in one.
@@ -616,12 +633,22 @@ async function handle(sock, msg) {
     state.sessions[jid] = sessionId;
     saveState();
 
-    const { chunks, images } = splitReply(reply || '(אין תשובה)');
+    const { chunks, images, files } = splitReply(reply || '(אין תשובה)');
     for (const chunk of chunks) await send(sock, jid, { text: chunk });
     for (const p of images) {
-      const file = safeChartPath(p);
+      const file = safeOutputPath(p, '.png');
       if (file) await send(sock, jid, { image: fs.readFileSync(file) });
-      else log('skipped image outside charts dir:', p);
+      else log('skipped image outside the allowed folders:', p);
+    }
+    for (const p of files) {
+      const file = safeOutputPath(p, '.pdf');
+      if (file) {
+        await send(sock, jid, {
+          document: fs.readFileSync(file),
+          mimetype: 'application/pdf',
+          fileName: path.basename(file),
+        });
+      } else log('skipped file outside the reports folder:', p);
     }
     log('->', (chunks[0] || '').slice(0, 80));
   } catch (e) {
