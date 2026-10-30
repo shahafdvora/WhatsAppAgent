@@ -32,20 +32,14 @@ import {
   storeGroupMessage,
 } from './groups.js';
 import { exportText, importId, MAX_FILE_BYTES, parseExport, shapeOf } from './import.js';
+import { defaultSendable, safeOutputPath as safeOutputPathIn, splitReply } from './outbound.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
 const STATE_FILE = path.join(ROOT, 'state.json');
 const QR_FILE = path.join(ROOT, 'qr.png');
-// Only files the agents produce may be sent: fit-agent charts (PNG) and
-// Mentally_Coach diagnosis reports (PNG and PDF).
-const CHARTS_DIR = path.resolve(ROOT, '..', 'SecondCoach', 'charts');
-const REPORTS_DIR = path.resolve(ROOT, '..', 'Mentally_Coach', 'output', 'reports');
-const SENDABLE = [
-  { dir: CHARTS_DIR, exts: ['.png'] },
-  { dir: REPORTS_DIR, exts: ['.png', '.pdf'] },
-];
-const MAX_CHUNK = 3500;
+// Only files the agents produce may be sent (see outbound.js).
+const SENDABLE = defaultSendable(ROOT);
 
 // 05x-xxxxxxx and 9725x-xxxxxxx both normalize to 9725xxxxxxxx.
 function normalizeNumber(n) {
@@ -118,40 +112,7 @@ function textOf(message) {
   return m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption || null;
 }
 
-function splitReply(reply) {
-  const images = [];
-  const files = [];
-  const text = reply
-    .replace(/\[\[IMAGE:\s*([^\]]+?)\s*\]\]/g, (_, p) => {
-      images.push(p);
-      return '';
-    })
-    .replace(/\[\[FILE:\s*([^\]]+?)\s*\]\]/g, (_, p) => {
-      files.push(p);
-      return '';
-    })
-    .trim();
-  const chunks = [];
-  for (let rest = text; rest.length; ) {
-    let cut = rest.length <= MAX_CHUNK ? rest.length : rest.lastIndexOf('\n', MAX_CHUNK);
-    if (cut <= 0) cut = MAX_CHUNK;
-    chunks.push(rest.slice(0, cut).trim());
-    rest = rest.slice(cut).trim();
-  }
-  return { chunks: chunks.filter(Boolean), images, files };
-}
-
-// A path the agent asked to send, if it sits in an allowed folder with an
-// allowed extension. Anything else (a planted path, a key file) is refused.
-function safeOutputPath(p, ext) {
-  const full = path.resolve(p);
-  const lower = full.toLowerCase();
-  if (!lower.endsWith(ext) || !fs.existsSync(full)) return null;
-  const ok = SENDABLE.some(
-    ({ dir, exts }) => exts.includes(ext) && lower.startsWith(dir.toLowerCase() + path.sep),
-  );
-  return ok ? full : null;
-}
+const safeOutputPath = (p, ext) => safeOutputPathIn(p, ext, SENDABLE);
 
 // The bot reads groups but must never write in one.
 function send(sock, jid, content) {
