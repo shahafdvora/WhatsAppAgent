@@ -1,7 +1,7 @@
 node_modules/
 .env
 # WhatsApp session keys: full access to the bot's account. Never commit.
-auth/
+auth*/
 state.json
 pairing-code.txt
 qr.png
