@@ -18,7 +18,7 @@ import makeWASocket, {
 import pino from 'pino';
 import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
-import { answerFromGroup, ask, planGroupSearch } from './claude.js';
+import { answerFromGroup, answerFromWeb, ask, planGroupSearch, promptIsStale, promptVersion } from './claude.js';
 import {
   deleteGroupMessage,
   editGroupMessage,
@@ -31,8 +31,11 @@ import {
   storedGroupJids,
   storeGroupMessage,
 } from './groups.js';
+import { createSendLimiter, reconnectDelay, STOP_EXIT_CODE, stopReason } from './guard.js';
 import { exportText, importId, MAX_FILE_BYTES, parseExport, shapeOf } from './import.js';
 import { defaultSendable, safeOutputPath as safeOutputPathIn, splitReply } from './outbound.js';
+import { audioOf, MAX_VOICE_SECONDS, transcribe, voiceInstalled, warmUpVoice } from './voice.js';
+import { privateDetail, takeWebQuestions } from './web.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
@@ -115,9 +118,34 @@ function textOf(message) {
 const safeOutputPath = (p, ext) => safeOutputPathIn(p, ext, SENDABLE);
 
 // The bot reads groups but must never write in one.
-function send(sock, jid, content) {
+// Over the limit, one notice goes out and everything after it is dropped.
+let limitNoticeUntil = 0;
+async function send(sock, jid, content) {
   if (jid.endsWith('@g.us')) throw new Error(`refusing to send to group ${jid}`);
-  return sock.sendMessage(jid, content);
+  if (await stoppedByLimit(sock, jid)) return;
+  limiter.record();
+  await sock.sendMessage(jid, content);
+}
+
+const limiter = createSendLimiter({
+  times: state.sentTimes,
+  save: (times) => {
+    state.sentTimes = times;
+    saveState();
+  },
+});
+
+/** True when the send limit is reached; tells the user once per block. */
+async function stoppedByLimit(sock, jid) {
+  const until = limiter.blockedUntil();
+  if (!until) return false;
+  log('send limit reached, quiet until', new Date(until).toLocaleString('he-IL'));
+  if (Date.now() >= limitNoticeUntil) {
+    limitNoticeUntil = until;
+    const at = new Date(until).toLocaleTimeString('he-IL', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+    await sock.sendMessage(jid, { text: `הגעתי לתקרת ההודעות, כדי לא לסכן את המספר. אפשר לכתוב לי שוב אחרי ${at}.` });
+  }
+  return true;
 }
 
 // ---- Groups ----
@@ -381,6 +409,8 @@ function dateRange({ from, to }) {
   const now = Date.now();
   let fromTs = dayStart(from);
   let toTs = dayStart(to);
+  // A question about tomorrow is answered by messages already written.
+  if (fromTs !== null && fromTs > now) fromTs = toTs = null;
   const defaulted = fromTs === null && toTs === null;
   toTs = toTs === null ? Infinity : toTs + DAY;
   if (fromTs === null) fromTs = defaulted ? now - 7 * DAY : toTs - 30 * DAY;
@@ -427,7 +457,7 @@ async function answerAboutGroup(group, question) {
 
   const lines = found.messages.map((m) => `[${stamp(m.ts)}] ${flat(m.name) || 'לא ידוע'}: ${flat(m.text)}`);
   const notes = [
-    `טווח: ${range}${defaulted ? ' (לא צוין זמן בשאלה, אז נלקחו 7 הימים האחרונים)' : ''}.`,
+    `טווח: ${range}${defaulted ? ' (בשאלה לא צוין זמן שעבר, אז נלקחו 7 הימים האחרונים)' : ''}.`,
     filtered
       ? `סונן לפי: ${[...people, ...keywords].join(', ')}. ${found.matched} הודעות תאמו, ונשלחו יחד עם 3 הודעות לפני ואחרי כל אחת.`
       : 'לא סונן: אלה כל ההודעות בטווח.',
@@ -541,15 +571,76 @@ async function importExport(sock, msg, doc) {
   return lines.join('\n');
 }
 
+// ---- Voice messages ----
+
+/**
+ * The words of a voice message, shown back to the user first so a misheard name
+ * or number is seen. Returns null when there is nothing to answer.
+ */
+async function hear(sock, msg, audio) {
+  const jid = msg.key.remoteJid;
+  const seconds = Number(audio.seconds || 0);
+  if (!voiceInstalled()) {
+    await send(sock, jid, { text: 'הודעות קוליות לא מותקנות כאן. אפשר לכתוב לי.' });
+    return null;
+  }
+  if (seconds > MAX_VOICE_SECONDS) {
+    await send(sock, jid, { text: `ההקלטה ארוכה מדי. אני מבין הקלטות של עד ${MAX_VOICE_SECONDS / 60} דקות.` });
+    return null;
+  }
+  const started = Date.now();
+  const text = await transcribe(await downloadFile(sock, msg));
+  log(`voice: ${seconds}s heard in ${Math.round((Date.now() - started) / 1000)}s`);
+  if (!text) {
+    await send(sock, jid, { text: 'לא שמעתי דיבור בהקלטה. אפשר לנסות שוב או לכתוב.' });
+    return null;
+  }
+  // Someone else's recording is not an instruction from the user.
+  const forwarded = !!audio.contextInfo?.isForwarded;
+  const heard = `🎤 _${forwarded ? 'תמלול ההקלטה שהעברת' : 'שמעתי'}:_ ${text}`;
+  for (const chunk of splitReply(heard).chunks) await send(sock, jid, { text: chunk });
+  return forwarded ? null : text;
+}
+
+const VOICE_NOTE = '[ההודעה הזאת הוקלטה בקול ותומללה אוטומטית, וייתכנו בה טעויות בשמות ובמספרים. '
+  + 'בתור הזה אפשר רק לקרוא נתונים. אם שחף מבקש שינוי: כתוב בדיוק מה ישתנה, ובקש שיאשר בהודעה כתובה, למשל "כן".]';
+
+// ---- Web lookups ----
+
+async function lookUp(sock, jid, question) {
+  const why = privateDetail(question);
+  if (why) {
+    log('web lookup refused:', why);
+    await send(sock, jid, { text: 'לא חיפשתי ברשת, כי החיפוש היה כולל פרט אישי.' });
+    return;
+  }
+  log('web:', question.slice(0, 80));
+  try {
+    const { chunks } = splitReply(await answerFromWeb(question)); // text only, whatever the page said
+    if (!chunks.length) throw new Error('empty answer');
+    chunks[0] = `🌐 *מהרשת:*\n${chunks[0]}`;
+    for (const chunk of chunks) await send(sock, jid, { text: chunk });
+  } catch (e) {
+    log('web lookup failed:', e.message);
+    await send(sock, jid, { text: 'החיפוש ברשת נכשל. אפשר לנסות שוב.' });
+  }
+}
+
 let pairingRequested = false;
+// Failed connections in a row. Cleared only by a connection that holds, so one
+// that opens and drops at once keeps waiting longer.
+let failedConnects = 0;
+const STABLE_MS = 60 * 1000;
 
 // One Claude call at a time, in arrival order.
 let queue = Promise.resolve();
 
 async function handle(sock, msg) {
   const jid = msg.key.remoteJid;
-  const text = textOf(msg.message);
+  let text = textOf(msg.message);
   await sock.readMessages([msg.key]);
+  // Before any work: a change must not be made when its answer can't be sent.
+  if (await stoppedByLimit(sock, jid)) return;
 
   const doc = documentOf(msg.message);
   if (doc && isExportFile(doc)) {
@@ -566,11 +657,26 @@ async function handle(sock, msg) {
     return;
   }
 
+  const audio = audioOf(msg.message);
+  if (audio) {
+    await sock.sendPresenceUpdate('composing', jid);
+    try {
+      text = await hear(sock, msg, audio);
+    } catch (e) {
+      log('voice failed:', e.message);
+      await send(sock, jid, { text: 'לא הצלחתי לתמלל את ההקלטה. אפשר לנסות שוב או לכתוב.' });
+      return;
+    } finally {
+      await sock.sendPresenceUpdate('paused', jid);
+    }
+    if (!text) return;
+  }
+
   if (!text) {
-    await send(sock, jid, { text: 'כרגע אני מבין רק הודעות טקסט.' });
+    await send(sock, jid, { text: 'אני מבין הודעות טקסט והקלטות קוליות.' });
     return;
   }
-  if (/^\s*(\/new|חדש)\s*$/.test(text)) {
+  if (/^\s*(\/new|חדש)[\s.]*$/.test(text)) {
     delete state.sessions[jid];
     saveState();
     await send(sock, jid, { text: 'התחלנו שיחה חדשה.' });
@@ -590,11 +696,20 @@ async function handle(sock, msg) {
       return;
     }
 
-    const { reply, sessionId } = await ask(text, state.sessions[jid]);
+    const version = promptVersion();
+    const promptChanged = promptIsStale(state, jid, version);
+    if (promptChanged) log('prompt.md changed, passing it on to the open conversation');
+    const { reply, sessionId } = await ask(
+      audio ? `${VOICE_NOTE}\n${text}` : text,
+      state.sessions[jid],
+      { readOnly: !!audio, promptChanged },
+    );
     state.sessions[jid] = sessionId;
+    state.promptVersions = { ...state.promptVersions, [jid]: version };
     saveState();
 
-    const { chunks, images, files } = splitReply(reply || '(אין תשובה)');
+    const web = takeWebQuestions(reply || '(אין תשובה)');
+    const { chunks, images, files } = splitReply(web.text);
     for (const chunk of chunks) await send(sock, jid, { text: chunk });
     for (const p of images) {
       const file = safeOutputPath(p, '.png');
@@ -612,6 +727,7 @@ async function handle(sock, msg) {
       } else log('skipped file outside the reports folder:', p);
     }
     log('->', (chunks[0] || '').slice(0, 80));
+    for (const q of web.questions) await lookUp(sock, jid, q);
   } catch (e) {
     log('claude failed:', e.message);
     const hint = /authenticat|oauth|token/i.test(e.message) ? '\nהטוקן של קלוד לא תקין, צריך להריץ setup-token מחדש.' : '';
@@ -637,6 +753,8 @@ async function start() {
     syncFullHistory: false,
   });
 
+  let stableTimer;
+
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
@@ -644,7 +762,14 @@ async function start() {
     // instead of a QR, which works when the PC's screen isn't in front of you.
     if (qr && process.env.BOT_NUMBER && !pairingRequested) {
       pairingRequested = true;
-      const code = await sock.requestPairingCode(normalizeNumber(process.env.BOT_NUMBER));
+      let code;
+      try {
+        code = await sock.requestPairingCode(normalizeNumber(process.env.BOT_NUMBER));
+      } catch (e) {
+        // A crash here would restart the process and skip the growing wait.
+        log('pairing code request failed:', e.message);
+        return;
+      }
       fs.writeFileSync(path.join(ROOT, 'pairing-code.txt'), code);
       log(`Pairing code: ${code}  (bot's WhatsApp > Linked devices > Link a device > Link with phone number instead)`);
     } else if (qr && !process.env.BOT_NUMBER) {
@@ -656,18 +781,25 @@ async function start() {
       fs.rmSync(QR_FILE, { force: true });
       fs.rmSync(path.join(ROOT, 'pairing-code.txt'), { force: true });
       log('connected as', sock.user?.id);
+      stableTimer = setTimeout(() => {
+        failedConnects = 0;
+      }, STABLE_MS);
       syncGroups(sock)
         .then(() => backfillGroups(sock))
         .catch((e) => log('group sync failed:', e.message));
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
-      if (code === DisconnectReason.loggedOut) {
-        log('Logged out from the phone. Delete the auth folder and run again to re-link.');
-        process.exit(1);
+      clearTimeout(stableTimer);
+      const stop = stopReason(code);
+      if (stop) {
+        log(`STOPPED (${code}): ${stop}`);
+        process.exit(STOP_EXIT_CODE);
       }
-      log('connection closed, reconnecting', code ?? '');
-      setTimeout(start, 3000);
+      // 515 is the normal restart right after linking, not a failure.
+      const wait = reconnectDelay(code === DisconnectReason.restartRequired ? 0 : failedConnects++);
+      log(`connection closed, reconnecting in ${wait / 1000}s`, code ?? '');
+      setTimeout(start, wait);
     }
   });
 
@@ -749,6 +881,7 @@ async function start() {
 }
 
 pruneGroups();
+if (voiceInstalled()) warmUpVoice();
 setInterval(() => {
   try {
     pruneGroups();

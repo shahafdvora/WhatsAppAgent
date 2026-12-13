@@ -3,6 +3,7 @@
 // --resume with the session id saved after the previous turn.
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,15 +13,33 @@ const MCP_CONFIG = path.join(ROOT, 'mcp.json');
 const PROMPT_FILE = path.join(ROOT, 'prompt.md');
 const GROUP_SEARCH_PROMPT_FILE = path.join(ROOT, 'group-search-prompt.md');
 const GROUP_PROMPT_FILE = path.join(ROOT, 'group-prompt.md');
+const WEB_PROMPT_FILE = path.join(ROOT, 'web-prompt.md');
 const TURN_TIMEOUT_MS = 6 * 60 * 1000;
 
-const AGENT_ARGS = [
+// Tools that change nothing. A voice message gets only these: a misheard name or
+// number must not reach a trainee's data, so changes wait for a typed message.
+const READ_ONLY_TOOLS = [
+  ...[
+    'analyze_program_balance', 'audit_exercise_links', 'business_snapshot', 'catalog_check_product',
+    'catalog_search', 'chart_adherence', 'chart_exercise_progress', 'chart_muscle_volume', 'chart_weight',
+    'churn_risk', 'diagnoses_missing_files', 'find_exercise_substitutes', 'get_activity_log', 'get_adherence',
+    'get_nutrition', 'get_program', 'get_progress', 'get_progress_photos', 'get_sets_by_muscle',
+    'get_sets_by_session', 'get_subscription_history', 'get_trainee', 'get_volume_by_muscle',
+    'get_weight_history', 'intake_status', 'library_coverage', 'list_programs', 'list_snapshots',
+    'list_templates', 'list_trainees', 'preview_template', 'review_all_trainees', 'search_exercises',
+    'trainee_business_card', 'trainee_report_card',
+  ].map((t) => `mcp__shahaf-fit-agent__${t}`),
+  ...['get_guidelines', 'list_form_responses', 'get_form_response', 'render_report'].map((t) => `mcp__mentally-coach__${t}`),
+];
+const ALL_TOOLS = ['mcp__shahaf-fit-agent', 'mcp__mentally-coach'];
+
+const agentArgs = (allowed) => [
   '--mcp-config', MCP_CONFIG,
   '--strict-mcp-config',
   // No built-in tools at all (no Bash, no file edits): only the fit-agent and
   // the intake-analysis agent (Mentally_Coach).
   '--tools', '',
-  '--allowedTools', 'mcp__shahaf-fit-agent', 'mcp__mentally-coach',
+  '--allowedTools', ...allowed,
   '--append-system-prompt-file', PROMPT_FILE,
 ];
 
@@ -83,11 +102,57 @@ function runOnce(text, extraArgs) {
   });
 }
 
-/** Returns { reply, sessionId }. Starts a fresh session if the old one is gone. */
-export async function ask(text, sessionId) {
-  let res = await runOnce(text, sessionId ? [...AGENT_ARGS, '--resume', sessionId] : AGENT_ARGS);
+const readPrompt = () => fs.readFileSync(PROMPT_FILE, 'utf8').replace(/\r\n/g, '\n'); // PC and server differ
+
+export function promptVersion(prompt = readPrompt()) {
+  return createHash('sha256').update(prompt.replace(/\r\n/g, '\n')).digest('hex').slice(0, 16);
+}
+
+/**
+ * Whether this chat's saved session began with an older prompt.md.
+ * state.promptVersion is the single version kept before there was one per chat.
+ */
+export function promptIsStale(state, jid, version) {
+  return !!state.sessions[jid] && (state.promptVersions?.[jid] ?? state.promptVersion) !== version;
+}
+
+/**
+ * A resumed session keeps the system prompt it started with, whatever
+ * --append-system-prompt-file says now. To keep the history and still follow
+ * the new prompt.md, the next message carries it.
+ */
+export function withNewPrompt(text, prompt = readPrompt()) {
+  return [
+    '[הודעת מערכת מהגשר, לא משחף: ההוראות שלך עודכנו. מעכשיו ההוראות שכאן מחליפות את ההוראות הקודמות,',
+    'גם אם אמרת קודם בשיחה משהו אחר על מה שאתה יכול לעשות. אל תזכיר את העדכון.]',
+    '<הוראות>',
+    prompt.trim(),
+    '</הוראות>',
+    '',
+    'ההודעה של שחף:',
+    text,
+  ].join('\n');
+}
+
+/**
+ * Returns { reply, sessionId }. Starts a fresh session if the old one is gone.
+ * readOnly: the turn can look things up but not change them.
+ * promptChanged: the session began with an older prompt.md.
+ */
+export async function ask(text, sessionId, { readOnly = false, promptChanged = false } = {}) {
+  const args = agentArgs(readOnly ? READ_ONLY_TOOLS : ALL_TOOLS);
+  let res;
+  try {
+    res = sessionId
+      ? await runOnce(promptChanged ? withNewPrompt(text) : text, [...args, '--resume', sessionId])
+      : await runOnce(text, args);
+  } catch (e) {
+    // A session saved on another machine fails before any JSON is printed.
+    if (!sessionId || !/No conversation found/i.test(e.message)) throw e;
+    res = await runOnce(text, args);
+  }
   if (res.is_error && sessionId && /session|conversation/i.test(res.result || '')) {
-    res = await runOnce(text, AGENT_ARGS);
+    res = await runOnce(text, args);
   }
   if (res.is_error) {
     throw new Error(res.result || res.subtype || 'claude error');
@@ -117,4 +182,18 @@ export async function planGroupSearch(question, today) {
 /** Step 2: answers from the messages the search kept. */
 export function answerFromGroup(prompt) {
   return isolated(prompt, GROUP_PROMPT_FILE);
+}
+
+/** A web lookup: search only, no other tools, no session, and only the question as input. */
+export async function answerFromWeb(question) {
+  const res = await runOnce(question, [
+    '--tools', 'WebSearch',
+    '--allowedTools', 'WebSearch',
+    '--strict-mcp-config',
+    '--no-session-persistence',
+    '--model', process.env.WEB_MODEL || 'sonnet',
+    '--system-prompt-file', WEB_PROMPT_FILE,
+  ]);
+  if (res.is_error) throw new Error(res.result || res.subtype || 'claude error');
+  return (res.result || '').trim();
 }
