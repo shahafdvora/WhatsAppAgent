@@ -127,6 +127,27 @@ ssh -i "$env:USERPROFILE\.ssh\oracle-agent.key" ubuntu@<IP> "sudo journalctl -u 
 | עצירה | `sudo systemctl stop whatsapp-agent` |
 | יומן | `sudo journalctl -u whatsapp-agent -n 100` |
 
+## עדכון הסוכן אחרי שינוי בקוד
+
+```powershell
+npm run deploy
+```
+
+מתיקיית `WhatsAppAgent`. מריץ את הבדיקות, מעתיק לשרת רק קבצים שהשתנו בשלושת הפרויקטים (גם בלי commit),
+מחכה שהסוכן יסיים לענות, מפעיל אותו מחדש ומוודא שהתחבר. אם משהו נכשל, הגרסה הקודמת חוזרת לבד.
+`.env`, `auth`, `groups`, השיחות והמפתחות לא נשלחים ולא משתנים. קובץ שנמחק במחשב נשאר בשרת.
+
+## התראה כשהסוכן נופל
+
+`watch.ps1` בודק מהמחשב כל 10 דקות, ומציג הודעת Windows אחרי שתי בדיקות כושלות ברצף. הוא מזהה שרת שלא
+עונה, סוכן שנעצר, ניתוק מוואטסאפ ותשובה אחרונה שנכשלה ב-Claude. עובד רק כשהמחשב דולק.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\oracle\watch.ps1 -Install
+```
+
+ביטול: אותה פקודה עם `-Remove`. יומן: `~/.oci/watch.log`.
+
 ## אם וואטסאפ ניתק את המכשיר
 
 הבוט עוצר ולא מנסה שוב, וביומן מופיעה שורה `STOPPED` עם הקוד והסיבה. 402, 403 או 406 הם
@@ -164,7 +185,5 @@ python3 -m venv venv && venv/bin/pip install faster-whisper==1.2.1 "av<17"
 - **פרטיות**: ההודעות מהקבוצות, מפתחות הוואטסאפ ומפתחות ה-Firebase נמצאים עכשיו
   בשרת בענן. רק מי שמחזיק בקובץ `oracle-agent.key` יכול להתחבר אליו, אז שומרים
   עליו כמו על סיסמה.
-- **עדכון קוד**: הרצה חוזרת של `upload.ps1` נעצרת בכוונה, כי מפתחות הוואטסאפ
-  בשרת חדשים מאלה שבמחשב. קוד מעדכנים בשרת עם `git pull` בתיקיית הריפו, ואחריו
-  `sudo systemctl restart whatsapp-agent`. ב-WhatsAppAgent (ציבורי) זה עובד מיד.
-  SecondCoach ו-Mentally_Coach פרטיים, אז שם `git pull` צריך טוקן GitHub לקריאה בלבד.
+- **עדכון קוד**: `npm run deploy`, ראו למעלה. הרצה חוזרת של `upload.ps1` נעצרת בכוונה, כי מפתחות
+  הוואטסאפ בשרת חדשים מאלה שבמחשב.
