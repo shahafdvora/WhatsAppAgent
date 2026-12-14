@@ -72,7 +72,7 @@ function isolatedArgs(promptFile) {
 
 // The desktop app bundles the CLI under %APPDATA%\Claude\claude-code\<version>
 // and adds a new folder on each update, so pick the newest one.
-function findClaudeExe() {
+export function findClaudeExe() {
   if (process.env.CLAUDE_EXE) return process.env.CLAUDE_EXE;
   const base = path.join(process.env.APPDATA || '', 'Claude', 'claude-code');
   const versions = fs.existsSync(base) ? fs.readdirSync(base) : [];
