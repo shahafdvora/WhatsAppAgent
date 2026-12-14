@@ -17,9 +17,12 @@ const TURN_TIMEOUT_MS = 6 * 60 * 1000;
 const AGENT_ARGS = [
   '--mcp-config', MCP_CONFIG,
   '--strict-mcp-config',
-  // No built-in tools at all (no Bash, no file edits): only the fit-agent and
-  // the intake-analysis agent (Mentally_Coach).
-  '--tools', '',
+  // Skill is the ONE built-in tool allowed: still no Bash, no file reads and no
+  // edits. Without it `.claude/skills` is dead weight — verified 14/12/2026
+  // with `--tools ''`, where the agent reports no Skill tool and no skills at
+  // all. A skill is only instructions; everything it can actually DO still
+  // comes from the two MCP servers below.
+  '--tools', 'Skill',
   '--allowedTools', 'mcp__shahaf-fit-agent', 'mcp__mentally-coach',
   '--append-system-prompt-file', PROMPT_FILE,
 ];

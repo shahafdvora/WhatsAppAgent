@@ -13,3 +13,5 @@ bot.log
 *.log
 # Machine-specific path to SecondCoach; mcp.example.json is the template.
 mcp.json
+# Photos שחף sends, downloaded so the agent can look at them. Transient.
+inbox/

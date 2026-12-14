@@ -33,6 +33,7 @@ import {
 } from './groups.js';
 import { exportText, importId, MAX_FILE_BYTES, parseExport, shapeOf } from './import.js';
 import { defaultSendable, safeOutputPath as safeOutputPathIn, splitReply } from './outbound.js';
+import { imageOf, imagePrompt, saveIncomingImage } from './inbox.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
@@ -566,8 +567,27 @@ async function handle(sock, msg) {
     return;
   }
 
-  if (!text) {
-    await send(sock, jid, { text: 'כרגע אני מבין רק הודעות טקסט.' });
+  // A photo: download it into the inbox and hand the agent its file name, so
+  // it can look at it with read_incoming_image. Without this the bytes are
+  // dropped and a caption arrives with no context at all — worse than silence,
+  // because the agent cannot tell that anything was lost.
+  let prompt = text;
+  const img = imageOf(msg.message);
+  if (img) {
+    try {
+      const buffer = await downloadFile(sock, msg);
+      const name = saveIncomingImage(ROOT, buffer, img.mimetype);
+      log(`<- image ${name} (${Math.round(buffer.length / 1024)}KB)`);
+      prompt = imagePrompt(name, text);
+    } catch (e) {
+      log('image download failed:', e.message);
+      await send(sock, jid, { text: 'לא הצלחתי להוריד את התמונה. אפשר לשלוח שוב?' });
+      return;
+    }
+  }
+
+  if (!prompt) {
+    await send(sock, jid, { text: 'כרגע אני מבין טקסט ותמונות. הודעה קולית או סרטון — עדיין לא.' });
     return;
   }
   if (/^\s*(\/new|חדש)\s*$/.test(text)) {
@@ -577,12 +597,14 @@ async function handle(sock, msg) {
     return;
   }
 
-  log('<-', text.slice(0, 80));
+  log('<-', prompt.slice(0, 80));
   await sock.sendPresenceUpdate('composing', jid);
   try {
     // A question about a group never reaches the agent's session, so group
     // text never sits next to the fit-agent tools.
-    const group = await findGroup(sock, text);
+    // Group matching runs on שחף's own words only — never on the marker added
+    // for a photo, and not at all when a photo arrived with no caption.
+    const group = text ? await findGroup(sock, text) : null;
     if (group) {
       const { chunks } = splitReply(await answerAboutGroup(group, text)); // no images from group answers
       for (const chunk of chunks) await send(sock, jid, { text: chunk });
@@ -590,7 +612,7 @@ async function handle(sock, msg) {
       return;
     }
 
-    const { reply, sessionId } = await ask(text, state.sessions[jid]);
+    const { reply, sessionId } = await ask(prompt, state.sessions[jid]);
     state.sessions[jid] = sessionId;
     saveState();
 
