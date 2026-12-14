@@ -36,10 +36,12 @@ const dirs = fs
   .filter((d) => d.toLowerCase().endsWith(leaf))
   .map((d) => path.join(PROJECTS, d));
 
+// Fall back to every project folder rather than giving up: the bridge may have
+// run from a different checkout, and a turn recorded under another folder is
+// still the answer to "what did the agent see?".
+const searched = dirs.length ? dirs : fs.readdirSync(PROJECTS).map((d) => path.join(PROJECTS, d));
 if (!dirs.length) {
-  console.error(`אין סשנים ששייכים ל-${ROOT}.`);
-  console.error(`תיקיות שקיימות: ${fs.readdirSync(PROJECTS).join(', ') || 'אין'}`);
-  process.exit(1);
+  console.log(`אין תיקיית סשנים ששמה נגמר ב-"${leaf}". סורק את כולן.`);
 }
 
 function textOfEntry(entry) {
@@ -53,7 +55,8 @@ function textOfEntry(entry) {
 }
 
 const rows = [];
-for (const dir of dirs) {
+const all = [];
+for (const dir of searched) {
   for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
     const lines = fs.readFileSync(path.join(dir, file), 'utf8').split('\n');
     for (const line of lines) {
@@ -73,10 +76,10 @@ for (const dir of dirs) {
         `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, '0')}-${String(when.getDate()).padStart(2, '0')}`,
         `${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`,
       ];
-      if (d !== day || clock < from || clock > to) continue;
-
       const text = textOfEntry(entry).trim();
       if (!text) continue;
+      all.push({ day: d, clock, dir: path.basename(dir) });
+      if (d !== day || clock < from || clock > to) continue;
       rows.push({ clock, session: file.replace('.jsonl', '').slice(0, 8), text });
     }
   }
@@ -90,4 +93,26 @@ for (const r of rows) {
   const body = r.text.length > 400 ? `${r.text.slice(0, 400)}…` : r.text;
   console.log(`${r.clock}  [${r.session}]  ${body.replace(/\n/g, '\n                        ')}\n`);
 }
-if (!rows.length) console.log('לא נמצאו הודעות בטווח הזה.');
+if (!rows.length) {
+  console.log('לא נמצאו הודעות בטווח הזה.\n');
+  console.log('=== מה כן קיים ===');
+  console.log(`תיקיות שנסרקו: ${searched.map((d) => path.basename(d)).join(', ')}`);
+  if (!all.length) {
+    console.log('אין אף הודעה בשום סשן. ייתכן שהגשר רץ תחת משתמש אחר, או שהקבצים נמחקו.');
+  } else {
+    const days = [...new Set(all.map((r) => r.day))].sort();
+    console.log(`ימים עם הודעות: ${days.join(', ')}`);
+    const today = all.filter((r) => r.day === day);
+    if (today.length) {
+      const byHour = new Map();
+      for (const r of today) {
+        const h = r.clock.slice(0, 2);
+        byHour.set(h, (byHour.get(h) ?? 0) + 1);
+      }
+      const hours = [...byHour.entries()].sort().map(([h, n]) => `${h}:00 (${n})`);
+      console.log(`שעות עם הודעות ב-${day}: ${hours.join(', ')}`);
+    } else {
+      console.log(`ב-${day} אין אף הודעה.`);
+    }
+  }
+}
