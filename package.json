@@ -9,7 +9,8 @@
     "start": "node --env-file-if-exists=.env src/index.js",
     "test": "node --test test/*.test.js",
     "doctor": "node tool/mcp-doctor.mjs",
-    "arrived": "node tool/what-arrived.mjs"
+    "arrived": "node tool/what-arrived.mjs",
+    "setup-voice": "node tool/setup-voice.mjs"
   },
   "dependencies": {
     "baileys": "^7.0.0-rc.9",
