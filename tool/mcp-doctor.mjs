@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import { findClaudeExe } from '../src/claude.js';
 import { inboxDir } from '../src/inbox.js';
+import { defaultSendable } from '../src/outbound.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -65,6 +66,14 @@ for (const [name, server] of Object.entries(config.mcpServers ?? {})) {
   }
   for (const a of args) console.log(`  arg: ${a}`);
   if (server.env) console.log(`  env: ${JSON.stringify(server.env)}`);
+}
+
+// Where a chart or a report is allowed to come from. A folder that is not
+// here means the agent can produce the file and the bridge will refuse to
+// send it — silently, which is how charts stopped reaching WhatsApp.
+section('תיקיות שמותר לשלוח מהן');
+for (const { dir, exts } of defaultSendable(ROOT)) {
+  console.log(`  ${dir}  [${exts.join(' ')}]${fs.existsSync(dir) ? '' : '   <<< לא קיימת'}`);
 }
 
 let exe;

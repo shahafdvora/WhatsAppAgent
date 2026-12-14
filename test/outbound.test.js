@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultSendable, safeOutputPath, splitReply } from '../src/outbound.js';
+import { defaultSendable, safeOutputPath, serverRoots, splitReply } from '../src/outbound.js';
 
 // A fake Agent folder: WhatsAppAgent next to SecondCoach/charts and Mentally_Coach/output/reports.
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-'));
@@ -60,4 +60,81 @@ test('a folder that only starts with the same name is not the folder', () => {
   const twin = path.join(base, 'Mentally_Coach', 'output', 'reports-evil');
   fs.mkdirSync(twin, { recursive: true });
   assert.equal(safeOutputPath(touch(path.join(twin, 'x.pdf')), '.pdf', sendable), null);
+});
+
+// ---- Where output files are allowed to come from ----
+
+test('the folders follow mcp.json, not a guess about siblings', () => {
+  // The exact shape of שחף's machine on 14/12/2026: the bot lives in one
+  // tree, and mcp.json points at a SecondCoach in a completely different one.
+  const root = '/home/u/second-brain/agents/WhatsAppAgent';
+  const readFile = () => JSON.stringify({
+    mcpServers: {
+      'shahaf-fit-agent': { command: 'node', args: ['/home/u/Desktop/Shahaf/Agent/SecondCoach/src/index.js'] },
+      'mentally-coach': { command: 'node', args: ['../Mentally_Coach/src/index.js'] },
+    },
+  });
+
+  const dirs = serverRoots(root, { readFile });
+  assert.ok(dirs.includes(path.resolve('/home/u/Desktop/Shahaf/Agent/SecondCoach')), 'נתיב מוחלט');
+  assert.ok(dirs.includes(path.resolve('/home/u/second-brain/agents/Mentally_Coach')), 'נתיב יחסי מול ROOT');
+
+  const sendable = defaultSendable(root, { readFile });
+  const charts = sendable.map((s) => s.dir);
+  assert.ok(
+    charts.includes(path.resolve('/home/u/Desktop/Shahaf/Agent/SecondCoach/charts')),
+    'הגרפים של ה-SecondCoach שבאמת רץ חייבים להיות מותרים'
+  );
+});
+
+test('a chart from the running SecondCoach is accepted; one from nowhere is not', () => {
+  const root = path.join(os.tmpdir(), `bridge-${Date.now()}`);
+  const other = path.join(os.tmpdir(), `coach-${Date.now()}`);
+  const chartDir = path.join(other, 'charts');
+  fs.mkdirSync(chartDir, { recursive: true });
+  const chart = path.join(chartDir, 'weight.png');
+  fs.writeFileSync(chart, 'x');
+  try {
+    const readFile = () => JSON.stringify({
+      mcpServers: { 'shahaf-fit-agent': { command: 'node', args: [path.join(other, 'src', 'index.js')] } },
+    });
+    const sendable = defaultSendable(root, { readFile });
+    assert.equal(safeOutputPath(chart, '.png', sendable), path.resolve(chart));
+
+    // Still refuses anything outside, however it is spelled.
+    assert.equal(safeOutputPath(path.join(other, 'secret.png'), '.png', sendable), null);
+    assert.equal(safeOutputPath(`${chartDir}/../../../etc/passwd.png`, '.png', sendable), null);
+  } finally {
+    fs.rmSync(other, { recursive: true, force: true });
+  }
+});
+
+test('without mcp.json the sibling layout still works', () => {
+  const root = '/home/u/agents/WhatsAppAgent';
+  const readFile = () => { throw new Error('no file'); };
+  const dirs = defaultSendable(root, { readFile }).map((s) => s.dir);
+  assert.ok(dirs.includes(path.resolve('/home/u/agents/SecondCoach/charts')));
+  assert.ok(dirs.includes(path.resolve('/home/u/agents/Mentally_Coach/output/reports')));
+});
+
+test('a broken path in mcp.json does not drop the other server', () => {
+  // The real mcp.json had Mentally_Coach's path written with single
+  // backslashes, which JSON turns into control characters.
+  const root = '/home/u/agents/WhatsAppAgent';
+  const readFile = () => JSON.stringify({
+    mcpServers: {
+      'shahaf-fit-agent': { command: 'node', args: ['/real/SecondCoach/src/index.js'] },
+      'mentally-coach': { command: 'node', args: ['Usersshahafdvora\nodejs'] },
+    },
+  });
+  const dirs = defaultSendable(root, { readFile }).map((s) => s.dir);
+  assert.ok(dirs.includes(path.resolve('/real/SecondCoach/charts')), 'השרת התקין עדיין מותר');
+});
+
+test('a PDF is allowed only from the reports folder, never from charts', () => {
+  const root = '/home/u/agents/WhatsAppAgent';
+  const readFile = () => { throw new Error('none'); };
+  const sendable = defaultSendable(root, { readFile });
+  const chartsEntry = sendable.find((s) => s.dir.endsWith(path.join('SecondCoach', 'charts')));
+  assert.deepEqual(chartsEntry.exts, ['.png'], 'אסור לשלוח PDF מתיקיית הגרפים');
 });
