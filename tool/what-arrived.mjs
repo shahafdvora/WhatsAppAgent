@@ -67,7 +67,7 @@ for (const dir of searched) {
       } catch {
         continue; // a half-written last line while a turn is in flight
       }
-      if (entry.type !== 'user' || !entry.timestamp) continue;
+      if (!['user', 'assistant'].includes(entry.type) || !entry.timestamp) continue;
 
       const when = new Date(entry.timestamp);
       // Compared in local time, because that is the clock on the WhatsApp
@@ -80,18 +80,23 @@ for (const dir of searched) {
       if (!text) continue;
       all.push({ day: d, clock, dir: path.basename(dir) });
       if (d !== day || clock < from || clock > to) continue;
-      rows.push({ clock, session: file.replace('.jsonl', '').slice(0, 8), text });
+      rows.push({ clock, who: entry.type, session: file.replace('.jsonl', '').slice(0, 8), text });
     }
   }
 }
 
 rows.sort((a, b) => a.clock.localeCompare(b.clock));
 
-console.log(`\n=== מה שהגשר שלח לסוכן ב-${day} בין ${from} ל-${to} ===`);
-console.log(`(${rows.length} הודעות, מתוך ${dirs.length} תיקיות סשנים)\n`);
+// Both sides of the turn: what the bridge sent, and what the agent wrote back.
+// A reply the bot never managed to deliver still lands here, which is the only
+// place it can be read afterwards.
+const WHO = { user: 'הגשר ->', assistant: 'הסוכן <-' };
+
+console.log(`\n=== השיחה בין הגשר לסוכן ב-${day} בין ${from} ל-${to} ===`);
+console.log(`(${rows.length} הודעות, מתוך ${searched.length} תיקיות סשנים)\n`);
 for (const r of rows) {
   const body = r.text.length > 400 ? `${r.text.slice(0, 400)}…` : r.text;
-  console.log(`${r.clock}  [${r.session}]  ${body.replace(/\n/g, '\n                        ')}\n`);
+  console.log(`${r.clock}  ${WHO[r.who]}  [${r.session}]\n${body}\n`);
 }
 if (!rows.length) {
   console.log('לא נמצאו הודעות בטווח הזה.\n');
