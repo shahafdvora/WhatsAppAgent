@@ -5,7 +5,6 @@ auth/
 state.json
 pairing-code.txt
 qr.png
-# whisper.cpp, ffmpeg and the ~900MB Hebrew model. npm run setup-voice fetches them.
 bin/
 # Messages from the WhatsApp groups the bot is in (a year of other people's text).
 groups/

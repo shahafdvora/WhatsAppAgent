@@ -34,7 +34,6 @@ import {
 import { exportText, importId, MAX_FILE_BYTES, parseExport, shapeOf } from './import.js';
 import { defaultSendable, safeOutputPath as safeOutputPathIn, splitReply } from './outbound.js';
 import { describeMessage, imageOf, imagePrompt, saveIncomingImage } from './inbox.js';
-import { audioOf, transcribe, voiceConfig, voicePrompt, voiceStatus } from './voice.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
@@ -591,34 +590,8 @@ async function handle(sock, msg) {
     }
   }
 
-  // A voice note: transcribe it here, on this machine, and hand the agent the
-  // words. Nothing is uploaded anywhere, and the audio is deleted straight
-  // after — a recording of שחף talking about a trainee is not ours to keep.
-  const audio = audioOf(msg.message);
-  if (audio && !prompt) {
-    if (!voiceConfig()) {
-      log('   ', voiceStatus());
-      await send(sock, jid, { text: 'כרגע אני מבין טקסט ותמונות. תמלול הודעות קוליות עוד לא מוגדר במחשב.' });
-      return;
-    }
-    await sock.sendPresenceUpdate('composing', jid);
-    try {
-      const heard = await transcribe(await downloadFile(sock, msg), { seconds: audio.seconds ?? 0 });
-      if (!heard) {
-        await send(sock, jid, { text: 'לא הצלחתי לזהות דיבור בהקלטה. אפשר לשלוח שוב?' });
-        return;
-      }
-      log(`<- voice ${audio.seconds ?? '?'}s -> ${heard.length} תווים`);
-      prompt = voicePrompt(heard);
-    } catch (e) {
-      log('voice failed:', e.message);
-      await send(sock, jid, { text: `לא הצלחתי לתמלל את ההקלטה: ${e.message}` });
-      return;
-    }
-  }
-
   if (!prompt) {
-    await send(sock, jid, { text: 'כרגע אני מבין טקסט ותמונות. סרטון — עדיין לא.' });
+    await send(sock, jid, { text: 'כרגע אני מבין טקסט ותמונות. הודעה קולית או סרטון — עדיין לא.' });
     return;
   }
   if (/^\s*(\/new|חדש)\s*$/.test(text)) {
