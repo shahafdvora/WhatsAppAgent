@@ -33,7 +33,7 @@ import {
 } from './groups.js';
 import { exportText, importId, MAX_FILE_BYTES, parseExport, shapeOf } from './import.js';
 import { defaultSendable, safeOutputPath as safeOutputPathIn, splitReply } from './outbound.js';
-import { imageOf, imagePrompt, saveIncomingImage } from './inbox.js';
+import { describeMessage, imageOf, imagePrompt, saveIncomingImage } from './inbox.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
@@ -551,6 +551,10 @@ async function handle(sock, msg) {
   const jid = msg.key.remoteJid;
   const text = textOf(msg.message);
   await sock.readMessages([msg.key]);
+
+  // Anything that is not plain text: say what arrived, so a message the bot
+  // cannot use is visible here rather than only as a dead-end reply.
+  if (!msg.message?.conversation) log('   ', describeMessage(msg.message));
 
   const doc = documentOf(msg.message);
   if (doc && isExportFile(doc)) {

@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  describeMessage,
   imageOf,
   imagePrompt,
   inboxDir,
@@ -92,4 +93,31 @@ test('the example config points the MCP server at the folder the bridge writes',
   assert.ok(configured, 'FIT_AGENT_INBOX_DIR חסר מקובץ הדוגמה');
   // Resolved from ROOT, the way the server will resolve it.
   assert.equal(path.resolve(root, configured), inboxDir(root));
+});
+
+test('the message shape names fields and never the words themselves', () => {
+  const spoken = 'תשלח לי את גרף המשקל של שניר הרוש';
+  const line = describeMessage({
+    audioMessage: { seconds: 6, ptt: true },
+    conversation: spoken,
+  });
+
+  assert.match(line, /audioMessage/);
+  assert.match(line, /6s/);
+  assert.match(line, /תמלול/);
+  assert.match(line, new RegExp(String(spoken.length)));
+  // A transcript is what someone said out loud. It is reported by length, and
+  // never written to the log.
+  assert.ok(!line.includes(spoken));
+  assert.ok(!line.includes('שניר'));
+});
+
+test('audio with no text at all is reported as such', () => {
+  const line = describeMessage({ audioMessage: { seconds: 3, ptt: true } });
+  assert.match(line, /בלי טקסט כלל/);
+});
+
+test('a view-once wrapper does not hide what arrived', () => {
+  const line = describeMessage({ viewOnceMessage: { message: { imageMessage: {} } } });
+  assert.match(line, /viewOnce\.imageMessage/);
 });

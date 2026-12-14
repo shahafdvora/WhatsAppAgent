@@ -93,3 +93,29 @@ export function imagePrompt(filename, caption) {
   const head = `[שחף שלח תמונה. שם הקובץ: ${filename} — קרא אותה עם read_incoming_image.]`;
   return caption ? `${head}\n${caption}` : head;
 }
+
+/**
+ * What a message actually carries, as field names only.
+ *
+ * A voice note sometimes reaches the agent as plain text and sometimes not,
+ * and the code cannot tell the two apart: WhatsApp's own transcription rides
+ * along in `conversation`, so `textOf` reads it without ever knowing an audio
+ * message was involved. This reports the shape so the difference can be seen
+ * instead of guessed.
+ *
+ * Field NAMES and lengths only — never the text. A transcript is whatever שחף
+ * or a trainee said out loud, and it has no business in a log file.
+ */
+export function describeMessage(message) {
+  const m = message?.ephemeralMessage?.message || message || {};
+  const inner = m.viewOnceMessage?.message;
+  const keys = [...Object.keys(m), ...(inner ? Object.keys(inner).map((k) => `viewOnce.${k}`) : [])];
+
+  const text = m.conversation || m.extendedTextMessage?.text || '';
+  const parts = [`שדות: ${keys.join(', ') || 'אין'}`];
+  if (m.audioMessage) {
+    parts.push(`אודיו: ${m.audioMessage.seconds ?? '?'}s, ptt=${m.audioMessage.ptt ?? false}`);
+    parts.push(text ? `הגיע גם טקסט (${text.length} תווים) — כנראה תמלול` : 'בלי טקסט כלל');
+  }
+  return parts.join(' | ');
+}
