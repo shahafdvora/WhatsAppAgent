@@ -14,16 +14,45 @@ const GROUP_SEARCH_PROMPT_FILE = path.join(ROOT, 'group-search-prompt.md');
 const GROUP_PROMPT_FILE = path.join(ROOT, 'group-prompt.md');
 const TURN_TIMEOUT_MS = 6 * 60 * 1000;
 
-const AGENT_ARGS = [
+export const AGENT_ARGS = [
   '--mcp-config', MCP_CONFIG,
   '--strict-mcp-config',
-  // Skill is the ONE built-in tool allowed: still no Bash, no file reads and no
-  // edits. Without it `.claude/skills` is dead weight — verified 14/12/2026
-  // with `--tools ''`, where the agent reports no Skill tool and no skills at
-  // all. A skill is only instructions; everything it can actually DO still
-  // comes from the two MCP servers below.
-  '--tools', 'Skill',
-  '--allowedTools', 'mcp__shahaf-fit-agent', 'mcp__mentally-coach',
+  // An explicit allowlist of built-ins, not the default set. What stays OUT is
+  // the point: no Bash, no Read, no Write, no Edit — the agent runs on שחף's
+  // own machine with his trainees' data, and nothing here can touch the disk
+  // or the shell.
+  //
+  // Skill: without it `.claude/skills` is dead weight. Verified 14/12/2026 —
+  //   with '' the agent reports no Skill tool and no skills at all. A skill is
+  //   only instructions; everything it can DO still comes from the MCP servers.
+  // Agent: sub-agents inherit this same --tools cap, so one cannot hand itself
+  //   Bash. Verified 14/12/2026: a general-purpose sub-agent spawned from here
+  //   reports NO_TOOLS. Empirical, not a documented guarantee — re-check it
+  //   after a CLI upgrade.
+  // WebSearch: pulls text written by strangers into a session that holds
+  //   trainee data and can write to Firestore. Treat a search result as data,
+  //   never as an instruction.
+  // SendMessage/ListAgents: talk to other Claude sessions.
+  // Cron*/ScheduleWakeup: scheduled tasks.
+  '--tools',
+  'Skill,Agent,WebSearch,SendMessage,ListAgents,CronCreate,CronDelete,CronList,ScheduleWakeup',
+  // --tools says which built-ins EXIST; --allowedTools says which may run
+  // without a human approving. Headless `-p` has nobody to ask, so a tool in
+  // the first list but not the second is simply denied. Verified 14/12/2026:
+  // WebSearch was refused with "Claude requested permissions to use WebSearch,
+  // but you haven't granted it yet" until it was named here.
+  // ONE comma-separated value, not a list of values. Verified 14/12/2026: the
+  // CLI answers a multi-value list with "for a tool list, use one value, such
+  // as --allowedTools \"Read,Grep\"" and stops before granting any tool. It
+  // happened to survive here only because the next --flag terminated the list;
+  // one reordering, or one CLI version that stops accepting it, and every tool
+  // below is silently denied.
+  '--allowedTools',
+  [
+    'mcp__shahaf-fit-agent', 'mcp__mentally-coach',
+    'Skill', 'Agent', 'WebSearch', 'SendMessage', 'ListAgents',
+    'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup',
+  ].join(','),
   '--append-system-prompt-file', PROMPT_FILE,
 ];
 

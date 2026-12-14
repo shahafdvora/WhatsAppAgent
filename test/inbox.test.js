@@ -7,9 +7,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   imageOf,
   imagePrompt,
+  inboxDir,
   inboxFilename,
   prune,
   saveIncomingImage,
@@ -74,4 +76,20 @@ test('pruning removes photos past the age limit and keeps the recent ones', () =
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the example config points the MCP server at the folder the bridge writes', () => {
+  // Two processes have to agree on one folder: the bridge saves the photo, and
+  // the fit-agent MCP server reads it back. The server resolves
+  // FIT_AGENT_INBOX_DIR against ITS OWN cwd, and the CLI is spawned with
+  // cwd: ROOT (src/claude.js), which the server inherits — the same assumption
+  // the relative "../SecondCoach/src/index.js" in this config already makes.
+  // If either side moves, the agent reports a photo that is not there.
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const config = JSON.parse(fs.readFileSync(path.join(root, 'mcp.example.json'), 'utf8'));
+  const configured = config.mcpServers['shahaf-fit-agent'].env.FIT_AGENT_INBOX_DIR;
+
+  assert.ok(configured, 'FIT_AGENT_INBOX_DIR חסר מקובץ הדוגמה');
+  // Resolved from ROOT, the way the server will resolve it.
+  assert.equal(path.resolve(root, configured), inboxDir(root));
 });
