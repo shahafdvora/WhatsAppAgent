@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { AGENT_ARGS } from '../src/claude.js';
+import { inboxDir } from '../src/inbox.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Reads back the tool names a flag carries. Both flags take ONE
 // comma-separated value, but collect everything up to the next --flag anyway,
@@ -67,4 +74,14 @@ test('each tool flag carries exactly one comma-separated value', () => {
       `${flag} מקבל יותר מערך אחד — ה-CLI ידחה את זה`
     );
   }
+});
+
+test('the bridge hands the agent an absolute inbox path', () => {
+  // The photo only reaches the agent if both sides resolve to one folder. The
+  // bridge sets this itself so that nothing depends on a relative path kept in
+  // mcp.json by hand — the failure mode is a file name the agent is given and
+  // a file it cannot find.
+  const source = readFileSync(new URL('../src/claude.js', import.meta.url), 'utf8');
+  assert.match(source, /FIT_AGENT_INBOX_DIR: inboxDir\(ROOT\)/);
+  assert.ok(path.isAbsolute(inboxDir(ROOT)), 'נתיב הנכנסות חייב להיות מוחלט');
 });

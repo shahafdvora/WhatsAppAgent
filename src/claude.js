@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { inboxDir } from './inbox.js';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_CONFIG = path.join(ROOT, 'mcp.json');
 const PROMPT_FILE = path.join(ROOT, 'prompt.md');
@@ -86,7 +88,14 @@ function runOnce(text, extraArgs) {
   const args = ['-p', '--output-format', 'json', ...extraArgs];
 
   return new Promise((resolve, reject) => {
-    const child = spawn(findClaudeExe(), args, { cwd: ROOT, env: process.env, windowsHide: true });
+    // The fit-agent resolves FIT_AGENT_INBOX_DIR to find a photo the bridge
+    // saved. Set it here, as an absolute path, so the two sides cannot
+    // disagree: the MCP server inherits this environment through the CLI, and
+    // nobody has to keep a relative path in mcp.json in step with this file.
+    // A value already in mcp.json still wins, which is what makes an override
+    // possible at all.
+    const env = { ...process.env, FIT_AGENT_INBOX_DIR: inboxDir(ROOT) };
+    const child = spawn(findClaudeExe(), args, { cwd: ROOT, env, windowsHide: true });
     let out = '';
     let err = '';
     const timer = setTimeout(() => {
