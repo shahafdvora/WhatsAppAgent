@@ -17,6 +17,15 @@ import { findClaudeExe } from '../src/claude.js';
 import { inboxDir } from '../src/inbox.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// npm start runs with --env-file-if-exists=.env, so the bridge sees CLAUDE_EXE
+// and the rest of .env. Plain `node` does not, and without this the doctor
+// fails to find claude.exe on a machine where the bot itself runs fine.
+try {
+  process.loadEnvFile(path.join(ROOT, '.env'));
+} catch {
+  /* no .env, or a Node without loadEnvFile: fall back to the real environment */
+}
 const MCP_CONFIG = path.join(ROOT, 'mcp.json');
 const LOG = path.join(os.tmpdir(), `mcp-doctor-${process.pid}.log`);
 
@@ -38,10 +47,22 @@ for (const [name, server] of Object.entries(config.mcpServers ?? {})) {
   const args = (server.args ?? []).map((a) => {
     if (a.startsWith('-')) return a;
     const full = path.resolve(ROOT, a);
-    return `${a}  ->  ${full}  [${fs.existsSync(full) ? 'קיים' : 'לא קיים'}]`;
+    return `${JSON.stringify(a)}\n       ->  ${full}\n       [${fs.existsSync(full) ? 'קיים' : 'לא קיים'}]`;
   });
   console.log(`\n${name}:`);
-  console.log(`  command: ${server.command}`);
+  // Printed through JSON.stringify: a stray newline or tab inside a path shows
+  // up as \n or \t instead of silently rearranging the output.
+  console.log(`  command: ${JSON.stringify(server.command)}`);
+  // A Windows path written with single backslashes is not valid JSON escaping:
+  // \n becomes a newline, \t a tab, and the rest are dropped. The server then
+  // gets a command that cannot exist, and the only symptom is "failed to
+  // connect". Catch it here rather than in a stack trace.
+  for (const [what, value] of [['command', server.command], ...(server.args ?? []).map((a) => ['arg', a])]) {
+    if (/[\n\r\t\f\v\0]/.test(String(value))) {
+      console.log(`  ⚠ ה-${what} מכיל תו בקרה: ב-mcp.json הנתיב נכתב עם לוכסן בודד.`);
+      console.log('    ב-JSON צריך לכתוב \\\\ כפול, או לוכסן רגיל /.');
+    }
+  }
   for (const a of args) console.log(`  arg: ${a}`);
   if (server.env) console.log(`  env: ${JSON.stringify(server.env)}`);
 }
