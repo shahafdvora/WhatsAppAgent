@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { findBroken, repair, safePath, serialize } from '../src/fix-config.js';
+import { findBroken, healthyCommand, repair, safePath, serialize } from '../src/fix-config.js';
 
 // The real file from 14/12/2026, reconstructed: some backslashes dropped,
 // the ones that survived turned into escapes.
@@ -85,4 +85,28 @@ test('what is written parses back, and carries no BOM', () => {
   assert.ok(!text.startsWith('\uFEFF'), 'BOM היה מפיל את JSON.parse של Node');
   assert.ok(text.endsWith('\n'));
   assert.deepEqual(findBroken(JSON.parse(text)), []);
+});
+
+test('a broken command takes the value another server proved works', () => {
+  // Bare "node" relies on PATH. The file already holds a full path that the
+  // other server starts with every day — use that instead of hoping.
+  const fixed = repair(broken, 'mentally-coach', 'C:/x/src/index.js');
+  assert.equal(fixed.mcpServers['mentally-coach'].command, 'node',
+    'כאן fit-agent משתמש ב-node, אז זה מה שנלקח');
+
+  const withFullPath = {
+    mcpServers: {
+      a: { command: 'C:/Program Files/nodejs/node.exe', args: ['a.js'] },
+      b: { command: 'C:Program Files\nodejs\node.exe', args: ['b.js'] },
+    },
+  };
+  assert.equal(
+    repair(withFullPath, 'b', 'c.js').mcpServers.b.command,
+    'C:/Program Files/nodejs/node.exe'
+  );
+});
+
+test('with nothing healthy to copy, it falls back to node', () => {
+  const allBroken = { mcpServers: { b: { command: 'C:Program Files\nodejs', args: ['b.js'] } } };
+  assert.equal(repair(allBroken, 'b', 'c.js').mcpServers.b.command, 'node');
 });

@@ -56,11 +56,22 @@ export function repair(config, name, entryPath) {
   const flags = (server.args ?? []).filter((a) => typeof a === 'string' && a.startsWith('-'));
   next.mcpServers[name] = { ...server, args: [...flags, safePath(entryPath)] };
 
-  // A command broken the same way is no use repaired halfway.
+  // A command broken the same way is no use repaired halfway. Prefer a
+  // healthy command from another server in the same file over a bare "node":
+  // that value is already proven to work on this machine, PATH and all.
   if (typeof server.command === 'string' && CONTROL.test(server.command)) {
-    next.mcpServers[name].command = 'node';
+    next.mcpServers[name].command = healthyCommand(config) ?? 'node';
   }
   return next;
+}
+
+/** A command from another server that is not itself broken. */
+export function healthyCommand(config) {
+  for (const spec of Object.values(config?.mcpServers ?? {})) {
+    const c = spec?.command;
+    if (typeof c === 'string' && c.trim() && !CONTROL.test(c)) return c;
+  }
+  return null;
 }
 
 /** Two spaces and a trailing newline, like the example file. */
