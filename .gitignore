@@ -17,3 +17,5 @@ mcp.json
 inbox/
 # Which process holds the WhatsApp link. One bot per device.
 bot.lock
+# מה שהמפקח רושם על נפילה, עד שהבוט מוסר את זה בוואטסאפ.
+incident.json

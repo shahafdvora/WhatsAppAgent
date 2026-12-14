@@ -13,6 +13,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+/**
+ * Exit code meaning: this will not work on a retry — a person has to act.
+ * The supervisor never restarts on it, so the reason stays on screen instead
+ * of scrolling away under a restart loop. 78 is the conventional EX_CONFIG.
+ */
+export const EXIT_NO_RESTART = 78;
+
 export const lockPath = (root) => path.join(root, 'bot.lock');
 
 /** True when a process with this pid is alive. Signal 0 only tests. */

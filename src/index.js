@@ -34,7 +34,11 @@ import {
 import { exportText, importId, MAX_FILE_BYTES, parseExport, shapeOf } from './import.js';
 import { defaultSendable, safeOutputPath as safeOutputPathIn, splitReply } from './outbound.js';
 import { describeMessage, imageOf, imagePrompt, saveIncomingImage } from './inbox.js';
-import { alreadyRunningMessage, banner, claimLock, releaseLock } from './startup.js';
+import { alreadyRunningMessage, banner, claimLock, EXIT_NO_RESTART, releaseLock } from './startup.js';
+import { installCrashHandlers, makeLog } from './logging.js';
+import { clearIncidents, incidentMessage, readIncidents, recordIncident } from './incident.js';
+import { makeBackoff } from './backoff.js';
+import { fullNotice, makeQueue, waitNotice } from './queue.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
@@ -58,12 +62,20 @@ const allowedLids = new Set(
 
 if (allowedNumbers.size === 0 && allowedLids.size === 0) {
   console.error('ALLOWED_NUMBERS is empty in .env. Refusing to start: the bot would answer nobody.');
-  process.exit(1);
+  process.exit(EXIT_NO_RESTART);
 }
 
-function log(...a) {
-  console.log(new Date().toLocaleTimeString('he-IL'), ...a);
-}
+const log = makeLog(ROOT);
+
+// Anything the code did not catch. Without this the process dies with a stack
+// trace nobody is watching, and the only symptom is that answers stop.
+installCrashHandlers({
+  log,
+  onFatal: ({ kind, message }) => {
+    releaseLock(ROOT);
+    recordIncident(ROOT, { reason: `${kind}: ${message.split('\n')[0]}` });
+  },
+});
 
 function loadState() {
   try {
@@ -545,8 +557,9 @@ async function importExport(sock, msg, doc) {
 
 let pairingRequested = false;
 
-// One Claude call at a time, in arrival order.
-let queue = Promise.resolve();
+// One Claude call at a time, in arrival order — bounded, and visible.
+const queue = makeQueue();
+const reconnect = makeBackoff();
 
 async function handle(sock, msg) {
   const jid = msg.key.remoteJid;
@@ -648,6 +661,17 @@ async function handle(sock, msg) {
   }
 }
 
+/** Delivers and clears whatever the supervisor or a crash left behind. */
+async function reportIncidents(sock) {
+  const text = incidentMessage(readIncidents(ROOT));
+  if (!text) return;
+  const to = [...allowedNumbers][0];
+  if (!to) return;
+  await send(sock, `${to}@s.whatsapp.net`, { text });
+  clearIncidents(ROOT);
+  log('reported a fall to', to);
+}
+
 async function start() {
   // A pairing code belongs to one socket; a reconnect needs a fresh one.
   pairingRequested = false;
@@ -680,9 +704,13 @@ async function start() {
       log(`Scan the QR from the bot's WhatsApp: Settings > Linked devices. Also saved to ${QR_FILE}`);
     }
     if (connection === 'open') {
+      reconnect.reset();
       fs.rmSync(QR_FILE, { force: true });
       fs.rmSync(path.join(ROOT, 'pairing-code.txt'), { force: true });
       log('connected as', sock.user?.id);
+      // Tell שחף what he missed. He cannot be reached while the bot is down,
+      // so the first moment it is back up is the first chance to say anything.
+      reportIncidents(sock).catch((e) => log('incident report failed:', e.message));
       syncGroups(sock)
         .then(() => backfillGroups(sock))
         .catch((e) => log('group sync failed:', e.message));
@@ -691,10 +719,13 @@ async function start() {
       const code = lastDisconnect?.error?.output?.statusCode;
       if (code === DisconnectReason.loggedOut) {
         log('Logged out from the phone. Delete the auth folder and run again to re-link.');
-        process.exit(1);
+        recordIncident(ROOT, { reason: 'וואטסאפ ניתק את המכשיר המקושר. צריך לצמד מחדש.' });
+        releaseLock(ROOT);
+        process.exit(EXIT_NO_RESTART);
       }
-      log('connection closed, reconnecting', code ?? '');
-      setTimeout(start, 3000);
+      const wait = reconnect.next();
+      log(`connection closed (${code ?? '?'}), reconnecting in ${Math.round(wait / 1000)}s (ניסיון ${reconnect.attempt})`);
+      setTimeout(start, wait);
     }
   });
 
@@ -727,7 +758,14 @@ async function start() {
       }
       if (type !== 'notify') log('catching up on message from', new Date(ts).toLocaleString('he-IL'));
       markHandled(msg.key.id, ts);
-      queue = queue.then(() => handle(sock, msg)).catch((e) => log('handler error:', e.message));
+      const { queued, ahead } = queue.add(() => handle(sock, msg));
+      if (!queued) {
+        log('queue full, refused a message');
+        send(sock, jid, { text: fullNotice() }).catch((e) => log('reply failed:', e.message));
+        continue;
+      }
+      const notice = waitNotice(ahead);
+      if (notice) send(sock, jid, { text: notice }).catch((e) => log('reply failed:', e.message));
     }
   });
 
@@ -780,7 +818,7 @@ async function start() {
 const lock = claimLock(ROOT);
 if (!lock.ok) {
   console.error(alreadyRunningMessage(lock.pid));
-  process.exit(1);
+  process.exit(EXIT_NO_RESTART);
 }
 if (lock.ok === 'stale') log('נמצאה נעילה ישנה מתהליך שכבר אינו רץ. ממשיך.');
 for (const signal of ['exit', 'SIGINT', 'SIGTERM']) {
