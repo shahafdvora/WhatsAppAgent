@@ -34,6 +34,7 @@ import {
 import { exportText, importId, MAX_FILE_BYTES, parseExport, shapeOf } from './import.js';
 import { defaultSendable, safeOutputPath as safeOutputPathIn, splitReply } from './outbound.js';
 import { describeMessage, imageOf, imagePrompt, saveIncomingImage } from './inbox.js';
+import { alreadyRunningMessage, banner, claimLock, releaseLock } from './startup.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
@@ -773,6 +774,25 @@ async function start() {
     }
   });
 }
+
+// One bot per linked device. A second one logs both out of WhatsApp, and the
+// only symptom is silence.
+const lock = claimLock(ROOT);
+if (!lock.ok) {
+  console.error(alreadyRunningMessage(lock.pid));
+  process.exit(1);
+}
+if (lock.ok === 'stale') log('נמצאה נעילה ישנה מתהליך שכבר אינו רץ. ממשיך.');
+for (const signal of ['exit', 'SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    releaseLock(ROOT);
+    if (signal !== 'exit') process.exit(0);
+  });
+}
+
+// Which app, from which folder, against which SecondCoach. Printed every time
+// because both of those were wrong on 14/12 and nothing said so.
+console.log(banner(ROOT));
 
 pruneGroups();
 setInterval(() => {
