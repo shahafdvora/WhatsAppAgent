@@ -23,7 +23,7 @@ incident.json
 # העדפות והחלטות של שחף לתדריך הבוקר. נשאר רק על המכונה.
 proactive-memory.md
 # גישת קריאה לג׳ימייל ולדרייב של שחף. מפתח, לעולם לא לגיטהאב.
-google-token.json
+google-token*.json
 # עריכות בדרייב שמחכות לאישור של שחף.
 drive-pending.json
 drive-pending.json.tmp

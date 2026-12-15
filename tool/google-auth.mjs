@@ -19,7 +19,20 @@ import { makeGmail } from '../src/gmail.js';
 import { DOCS_SCOPE, DRIVE_SCOPE, GMAIL_SCOPE, makeGoogleAuth, SCOPES, SHEETS_SCOPE, TOKEN_FILE } from '../src/google.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = path.join(ROOT, TOKEN_FILE);
+// The first account is google-token.json. Linking a different account adds
+// google-token-<address>.json beside it, so both stay linked; linking the same
+// account again replaces its own file.
+function outFor(email) {
+  const first = path.join(ROOT, TOKEN_FILE);
+  let current = '';
+  try {
+    current = String(JSON.parse(fs.readFileSync(first, 'utf8')).email || '').toLowerCase();
+  } catch {
+    return first;
+  }
+  if (!current || current === email.toLowerCase()) return first;
+  return path.join(ROOT, `google-token-${email.toLowerCase().replace(/[^a-z0-9@._+-]/g, '_')}.json`);
+}
 
 function fail(text) {
   console.error(`\n${text}`);
@@ -72,6 +85,7 @@ const server = http.createServer(async (req, res) => {
     const email = granted.includes(GMAIL_SCOPE)
       ? await makeGmail(creds).myAddress()
       : (await makeGoogleAuth(creds).get('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).user?.emailAddress || '';
+    const OUT = outFor(email);
     fs.writeFileSync(OUT, JSON.stringify({ ...creds, email, scope: granted.join(' ') }, null, 2), { mode: 0o600 });
     fs.chmodSync(OUT, 0o600); // the mode above applies only to a new file
     const what = [

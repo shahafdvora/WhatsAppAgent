@@ -21,25 +21,56 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
 export const tokenPath = (root) => process.env.GOOGLE_TOKEN_FILE || path.join(root, TOKEN_FILE);
 
-/** The saved link, or null. */
-export function readCreds(root) {
+// More than one Google account: google-token.json is the first, and each
+// further account is google-token-<its address>.json beside it (google-auth
+// picks the name). The tools look in all of them.
+const EXTRA_TOKEN = /^google-token-[^/\\]+\.json$/;
+
+/** Every saved token file, the first account first. */
+export function tokenPaths(root) {
+  if (process.env.GOOGLE_TOKEN_FILE) return [process.env.GOOGLE_TOKEN_FILE];
+  let extra = [];
   try {
-    const t = JSON.parse(fs.readFileSync(tokenPath(root), 'utf8'));
+    extra = fs.readdirSync(root).filter((f) => EXTRA_TOKEN.test(f)).sort().map((f) => path.join(root, f));
+  } catch {
+    // no folder, no accounts
+  }
+  return [path.join(root, TOKEN_FILE), ...extra];
+}
+
+function readToken(file) {
+  try {
+    const t = JSON.parse(fs.readFileSync(file, 'utf8'));
     return t.client_id && t.client_secret && t.refresh_token ? t : null;
   } catch {
     return null;
   }
 }
 
+/** All linked accounts: [{ email, creds }], the first account first. */
+export function readAccounts(root) {
+  return tokenPaths(root)
+    .map((f) => readToken(f))
+    .filter(Boolean)
+    .map((creds) => ({ email: String(creds.email || '').toLowerCase(), creds }));
+}
+
 /**
- * Whether the link exists and was granted this scope. A link made before a
+ * A saved link, or null: the account with this address, or without one the
+ * first account. An edit remembers its account, so it runs where it was found.
+ */
+export function readCreds(root, email) {
+  const all = readAccounts(root);
+  if (!email) return all[0]?.creds ?? null;
+  return all.find((a) => a.email === String(email).toLowerCase())?.creds ?? null;
+}
+
+/**
+ * Whether any linked account was granted this scope. A link made before a
  * scope was added to SCOPES lacks it until google-auth is run again.
  */
 export function hasScope(root, scope) {
-  const t = readCreds(root);
-  if (!t) return false;
-  const granted = String(t.scope || '').split(/\s+/);
-  return granted.includes(scope);
+  return readAccounts(root).some(({ creds }) => String(creds.scope || '').split(/\s+/).includes(scope));
 }
 
 /** Access tokens from the saved refresh token, renewed a minute before they expire. */

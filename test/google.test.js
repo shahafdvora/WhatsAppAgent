@@ -213,3 +213,57 @@ test('[[DRIVE]] questions come out of the reply', () => {
   assert.equal(r.text, 'מחפש בדרייב.');
   assert.deepEqual(r.questions, ['מה כתוב בתוכנית של דני?']);
 });
+
+// ---- Several Google accounts ----
+
+import { combineAccounts, makeProposer as proposerFor } from '../src/google-mcp.js';
+import { readAccounts, readCreds as credsFor, hasScope as anyHasScope, GMAIL_SCOPE as GMAIL } from '../src/google.js';
+import { readPending as pendingIn, describeEdit as describe } from '../src/drive-edits.js';
+import nodeFs from 'node:fs';
+import nodeOs from 'node:os';
+import nodePath from 'node:path';
+
+function accountsDir(tokens) {
+  const dir = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'gacc-'));
+  for (const [file, t] of Object.entries(tokens)) nodeFs.writeFileSync(nodePath.join(dir, file), JSON.stringify(t));
+  return dir;
+}
+const tok = (email, scope = '') => ({ client_id: 'c', client_secret: 's', refresh_token: `r-${email}`, email, scope });
+
+test('a second account is read from its own token file, the first account first', () => {
+  const dir = accountsDir({
+    'google-token-b@x.com.json': tok('b@x.com', GMAIL),
+    'google-token.json': tok('a@x.com'),
+    'google-token-bad.json': { nope: 1 },
+  });
+  assert.deepEqual(readAccounts(dir).map((a) => a.email), ['a@x.com', 'b@x.com']);
+  assert.equal(credsFor(dir).refresh_token, 'r-a@x.com', 'no address: the first account');
+  assert.equal(credsFor(dir, 'B@x.com').refresh_token, 'r-b@x.com');
+  assert.equal(credsFor(dir, 'c@x.com'), null);
+  assert.equal(anyHasScope(dir, GMAIL), true, 'a scope granted to any account counts');
+});
+
+test('searches cover every account and say whose result it is; one failing account does not hide the other', async () => {
+  const one = { email: 'a@x.com', gmail: { search: async () => [{ subject: 'A' }], thread: async () => { throw new Error('404'); } } };
+  const two = { email: 'b@x.com', gmail: { search: async () => { throw new Error('expired'); }, thread: async () => [{ subject: 'T' }] } };
+  const { gmail, drive } = combineAccounts([one, two]);
+  assert.deepEqual(await gmail.search('x'), [{ account: 'a@x.com', subject: 'A' }, { account: 'b@x.com', error: 'expired' }]);
+  assert.deepEqual(await gmail.thread('t1'), [{ account: 'b@x.com', subject: 'T' }], 'a thread is read where it exists');
+  assert.equal(drive, null);
+});
+
+test('with one account nothing is tagged, so the model sees what it saw before', async () => {
+  const only = { email: 'a@x.com', gmail: { search: async () => [{ subject: 'A' }] } };
+  assert.deepEqual(await combineAccounts([only]).gmail.search('x'), [{ subject: 'A' }]);
+});
+
+test('a proposed edit remembers the account the file is in, and the approval message names it', async () => {
+  const root = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'gprop-'));
+  const missing = { get: async () => { throw new Error('File not found'); } };
+  const found = { get: async () => ({ name: 'יומן', mimeType: 'application/vnd.google-apps.spreadsheet', trashed: false }) };
+  const propose = proposerFor(root, [{ email: 'a@x.com', auth: missing }, { email: 'b@x.com', auth: found }], { now: () => 1 });
+  const rec = await propose('sheet_append', { fileId: 'abcdefghij1234567890', rows: [['1']] });
+  assert.equal(rec.account, 'b@x.com');
+  assert.equal(pendingIn(root).edits[0].account, 'b@x.com');
+  assert.match(describe(rec), /בחשבון:\* b@x\.com/);
+});

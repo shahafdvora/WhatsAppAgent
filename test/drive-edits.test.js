@@ -121,7 +121,7 @@ test('proposing stores the real file name, and refuses the wrong kind of file or
   const root = tmp();
   const meta = { name: 'מעקב דני', mimeType: SHEET_MIME, trashed: false };
   const auth = { get: async () => meta };
-  const propose = makeProposer(root, auth, { now: () => 1 });
+  const propose = makeProposer(root, [{ email: 'a@x.com', auth }], { now: () => 1 });
   const rec = await propose('sheet_append', { fileId: ID, rows: [['a']] });
   assert.equal(rec.fileName, 'מעקב דני');
   assert.match((await propose('doc_append', { fileId: ID, text: 'x' })).error, /not a Google Doc/);

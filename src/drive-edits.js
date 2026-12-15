@@ -194,6 +194,7 @@ export function describeEdit(rec) {
   return [
     `✏️ *עריכה בדרייב מחכה לאישור (ע${rec.id})*`,
     `*מה:* ${what}`,
+    ...(rec.account ? [`*בחשבון:* ${label(rec.account)}`] : []),
     `*איך מבטלים:* ${undo}`,
     `לאשר: *כן ע${rec.id}*  ·  לבטל: *לא ע${rec.id}*  (תקף 24 שעות)`,
   ].join('\n');

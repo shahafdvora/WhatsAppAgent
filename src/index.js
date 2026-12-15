@@ -724,7 +724,8 @@ async function runApproval(sock, jid, { yes, id }) {
     await send(sock, jid, { text: `בוטלה עריכה ע${id}. שום דבר לא השתנה.` });
     return;
   }
-  const creds = readCreds(ROOT);
+  // The account the file was found in; an edit from before there were two accounts has none: the first.
+  const creds = readCreds(ROOT, found.rec.account);
   if (!creds || !editingConfigured(ROOT)) {
     await send(sock, jid, { text: 'לבוט אין הרשאת עריכה בגוגל. צריך להריץ שוב npm run google-auth ולהעתיק את הקובץ לשרת.' });
     return;
