@@ -16,6 +16,7 @@ const PROMPT_FILE = path.join(ROOT, 'prompt.md');
 const GROUP_SEARCH_PROMPT_FILE = path.join(ROOT, 'group-search-prompt.md');
 const GROUP_PROMPT_FILE = path.join(ROOT, 'group-prompt.md');
 const WEB_PROMPT_FILE = path.join(ROOT, 'web-prompt.md');
+const GROUP_UNANSWERED_PROMPT_FILE = path.join(ROOT, 'group-unanswered-prompt.md');
 const TURN_TIMEOUT_MS = 6 * 60 * 1000;
 
 // Tools that change nothing. A voice message gets only these: a misheard name or
@@ -207,6 +208,22 @@ export async function planGroupSearch(question, today) {
 /** Step 2: answers from the messages the search kept. */
 export function answerFromGroup(prompt) {
   return isolated(prompt, GROUP_PROMPT_FILE);
+}
+
+/**
+ * A proactive urgent check: read-only tools, a fresh session that is not
+ * saved, and no conversation behind it. What it finds goes to שחף only
+ * through the bridge, which decides whether it is worth a message.
+ */
+export async function checkInBackground(text) {
+  const res = await runOnce(text, [...READ_ONLY_AGENT_ARGS, '--no-session-persistence']);
+  if (res.is_error) throw new Error(res.result || res.subtype || 'claude error');
+  return (res.result || '').trim();
+}
+
+/** Unanswered questions in one group's recent messages. No tools, like every call that reads group text. */
+export function unansweredInGroup(prompt) {
+  return isolated(prompt, GROUP_UNANSWERED_PROMPT_FILE);
 }
 
 /** A web lookup: search only, no other tools, no session, and only the question as input. */

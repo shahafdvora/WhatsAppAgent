@@ -19,7 +19,7 @@ const AGENT = path.dirname(WA);
 const REPOS = ['WhatsAppAgent', 'SecondCoach', 'Mentally_Coach', 'Mentally_Coach/vendor/SecondCoach'];
 const KEY = process.env.ORACLE_KEY || path.join(os.homedir(), '.ssh', 'oracle-agent.key');
 // Already ignored by git; a second lock in case someone changes .gitignore.
-const PRIVATE = /(^|\/)(\.env|auth[^/]*\/.*|groups\/.*|state\.json|mcp\.json|node_modules\/.*|.*\.key|.*\.pem|.*adminsdk.*\.json)$/;
+const PRIVATE = /(^|\/)(\.env|auth[^/]*\/.*|groups\/.*|state\.json|proactive-memory\.md|mcp\.json|node_modules\/.*|.*\.key|.*\.pem|.*adminsdk.*\.json)$/;
 
 function fail(text) {
   console.error(`\n${text}`);

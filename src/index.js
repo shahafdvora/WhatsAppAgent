@@ -18,7 +18,9 @@ import makeWASocket, {
 import pino from 'pino';
 import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
-import { answerFromGroup, answerFromWeb, ask, planGroupSearch, promptIsStale, promptVersion } from './claude.js';
+import {
+  answerFromGroup, answerFromWeb, ask, checkInBackground, planGroupSearch, promptIsStale, promptVersion, unansweredInGroup,
+} from './claude.js';
 import {
   deleteGroupMessage,
   editGroupMessage,
@@ -41,6 +43,10 @@ import { alreadyRunningMessage, banner, claimLock, EXIT_NO_RESTART, releaseLock 
 import { installCrashHandlers, makeLog } from './logging.js';
 import { clearIncidents, incidentMessage, readIncidents, recordIncident } from './incident.js';
 import { fullNotice, makeQueue, waitNotice } from './queue.js';
+import {
+  appendMemory, backgroundReply, briefDue, checkDue, fillTemplate, israelNow, parseCommand, parseUrgent,
+  proactiveConfig, proactiveState, readMemory, recordUrgent, statusLines, takeRemember, urgentAllowed, withAlerts,
+} from './proactive.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
@@ -120,6 +126,26 @@ function isAllowed(key) {
     if (server === 'lid' && allowedLids.has(id)) return true;
   }
   return false;
+}
+
+// The owner is the first allowed number (or id): the one the brief goes to.
+const ownerNumber = [...allowedNumbers][0] || null;
+const ownerLid = [...allowedLids][0] || null;
+function isOwnerKey(key) {
+  for (const jid of [key.remoteJid, key.remoteJidAlt, key.senderPn].filter(Boolean)) {
+    const [user, server] = jid.split('@');
+    const id = user.split(':')[0];
+    if (server === 's.whatsapp.net' && ownerNumber && id === ownerNumber) return true;
+    if (server === 'lid' && !ownerNumber && ownerLid && id === ownerLid) return true;
+  }
+  return false;
+}
+
+// The chat the owner writes from, as WhatsApp addresses it (it may be an @lid).
+// The brief runs in that chat's session, so "כן 2" afterwards has the context.
+function ownerJid() {
+  if (state.ownerJid) return state.ownerJid;
+  return ownerNumber ? `${ownerNumber}@s.whatsapp.net` : `${ownerLid}@lid`;
 }
 
 function textOf(message) {
@@ -639,6 +665,163 @@ async function lookUp(sock, jid, question) {
   }
 }
 
+// ---- Talking to the agent ----
+
+/** One turn in a chat's saved session; passes on a changed prompt.md. */
+async function askInSession(jid, text, { readOnly = false } = {}) {
+  const version = promptVersion();
+  const promptChanged = promptIsStale(state, jid, version);
+  if (promptChanged) log('prompt.md changed, passing it on to the open conversation');
+  const { reply, sessionId } = await ask(text, state.sessions[jid], { readOnly, promptChanged });
+  state.sessions[jid] = sessionId;
+  state.promptVersions = { ...state.promptVersions, [jid]: version };
+  saveState();
+  return reply;
+}
+
+/** Sends a reply: text in chunks, then the charts and reports it names, then web lookups. */
+async function deliver(sock, jid, reply, { web = true } = {}) {
+  const found = takeWebQuestions(reply || '(אין תשובה)');
+  const { chunks, images, files } = splitReply(found.text);
+  for (const chunk of chunks) await send(sock, jid, { text: chunk });
+  for (const p of images) {
+    const file = safeOutputPath(p, '.png');
+    if (file) await send(sock, jid, { image: fs.readFileSync(file) });
+    else log('skipped image outside the allowed folders:', p);
+  }
+  for (const p of files) {
+    const file = safeOutputPath(p, '.pdf');
+    if (file) {
+      await send(sock, jid, {
+        document: fs.readFileSync(file),
+        mimetype: 'application/pdf',
+        fileName: path.basename(file),
+      });
+    } else log('skipped file outside the reports folder:', p);
+  }
+  log('->', (chunks[0] || '').slice(0, 80));
+  if (web) for (const q of found.questions) await lookUp(sock, jid, q);
+}
+
+// ---- Proactive: morning brief and urgent alerts (see proactive.js) ----
+
+const proactive = proactiveConfig();
+const readTemplate = (name) => fs.readFileSync(path.join(ROOT, name), 'utf8');
+
+/** Questions in the groups left unanswered for over a day. Read by a tool-less call only. */
+async function groupsUnanswered() {
+  const now = Date.now();
+  const memory = readMemory(ROOT);
+  const out = [];
+  for (const jid of storedGroupJids().slice(0, 8)) {
+    const subject = groupNames.get(jid);
+    if (!subject) continue;
+    const found = searchGroup(jid, { fromTs: now - 2 * DAY, toTs: now }, MAX_GROUP_MESSAGES);
+    if (!found.messages.some((m) => m.ts < now - DAY)) continue;
+    const lines = found.messages.map((m) => `[${stamp(m.ts)}] ${flat(m.name) || 'לא ידוע'}: ${flat(m.text)}`);
+    const prompt = `<זיכרון>\n${memory || '(ריק)'}\n</זיכרון>\n\n<group name="${flat(subject)}">\n${lines.join('\n')}\n</group>\n\nעכשיו: ${stamp(now)}`;
+    try {
+      const answer = (await unansweredInGroup(prompt)).trim();
+      if (answer && !/^אין[.!]?$/.test(answer)) out.push(`*${subject}:*\n${answer}`);
+    } catch (e) {
+      log('group unanswered check failed:', subject, e.message);
+    }
+  }
+  return out.length ? `💬 *שאלות בקבוצות שמחכות יותר מ-24 שעות:*\n${out.join('\n\n')}` : null;
+}
+
+/** The morning brief, in the owner's own session, with read-only tools. */
+async function runBrief(sock, { manual = false } = {}) {
+  const p = proactiveState(state);
+  const jid = ownerJid();
+  // Marked first: a brief that fails must not be retried every minute all morning.
+  if (!manual) {
+    p.lastBriefDate = israelNow().date;
+    saveState();
+  }
+  log(manual ? 'brief: asked for' : 'brief: morning');
+  await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  try {
+    const prompt = withAlerts(p, fillTemplate(readTemplate('brief-prompt.md'), { today: todayLabel(), memory: readMemory(ROOT) }));
+    saveState();
+    const reply = await askInSession(jid, prompt, { readOnly: true });
+    await deliver(sock, jid, backgroundReply(reply), { web: false });
+  } catch (e) {
+    log('brief failed:', e.message);
+    await send(sock, jid, { text: `לא הצלחתי להכין את התדריך: ${e.message.slice(0, 200)}` });
+  } finally {
+    await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+  }
+  const groups = await groupsUnanswered().catch((e) => log('group unanswered failed:', e.message));
+  if (groups) for (const chunk of splitReply(groups).chunks) await send(sock, jid, { text: chunk });
+}
+
+/** A check between briefs. Silent unless something is urgent, under the daily cap, and new. */
+async function runUrgentCheck(sock) {
+  const p = proactiveState(state);
+  p.lastCheckAt = Date.now();
+  saveState();
+  const raw = await checkInBackground(fillTemplate(readTemplate('urgent-prompt.md'), { today: todayLabel(), memory: readMemory(ROOT) }));
+  const found = parseUrgent(raw);
+  if (!found) {
+    log('urgent check: nothing urgent');
+    return;
+  }
+  if (!urgentAllowed(p, proactive, found.key)) {
+    log('urgent check: held back (cap or already sent)', found.key);
+    return;
+  }
+  const text = backgroundReply(found.text);
+  const { chunks } = splitReply(text); // text only: no files from a check nobody asked for
+  if (!chunks.length) return;
+  const jid = ownerJid();
+  for (const chunk of chunks) await send(sock, jid, { text: chunk });
+  recordUrgent(p, found.key, chunks.join('\n'));
+  saveState();
+  log('urgent alert sent:', found.key);
+}
+
+let liveSock = null;
+let proactiveBusy = false;
+
+// Every minute: is the brief or a check due? Queued behind any message being
+// answered, so it never runs alongside a turn in the same session.
+function proactiveTick() {
+  if (!liveSock || proactiveBusy || queue.full) return;
+  const p = proactiveState(state);
+  const due = briefDue(p, proactive) ? 'brief' : checkDue(p, proactive) ? 'check' : null;
+  if (!due) return;
+  const sock = liveSock;
+  proactiveBusy = true;
+  queue.add(async () => {
+    try {
+      await (due === 'brief' ? runBrief(sock) : runUrgentCheck(sock));
+    } catch (e) {
+      log(`proactive ${due} failed:`, e.message);
+    } finally {
+      proactiveBusy = false;
+    }
+  });
+}
+
+/** /השהה, /המשך, /תדריך, /סטטוס. */
+async function runCommand(sock, jid, cmd) {
+  const p = proactiveState(state);
+  if (cmd === 'pause' || cmd === 'resume') {
+    p.paused = cmd === 'pause';
+    saveState();
+    log('proactive', cmd);
+    await send(sock, jid, { text: p.paused ? '⏸️ השהיתי את בדיקות הרקע והתדריך. /המשך כדי לחדש.' : '▶️ בדיקות הרקע והתדריך חזרו לפעול.' });
+  } else if (cmd === 'brief') {
+    await runBrief(sock, { manual: true });
+  } else if (cmd === 'status') {
+    await send(sock, jid, { text: statusLines(p, proactive, readMemory(ROOT)) });
+    const reply = await askInSession(jid, withAlerts(p, '[הודעה מהגשר: שחף כתב /סטטוס. כתוב רק רשימה קצרה של ההצעות שעדיין מחכות לאישור שלו בשיחה הזאת, עם המספרים שלהן. אם אין, כתוב: "אין הצעות שמחכות לאישור."]'), { readOnly: true });
+    saveState();
+    await deliver(sock, jid, backgroundReply(reply), { web: false });
+  }
+}
+
 let pairingRequested = false;
 // Failed connections in a row. Cleared only by a connection that holds, so one
 // that opens and drops at once keeps waiting longer.
@@ -654,6 +837,10 @@ async function handle(sock, msg) {
   await sock.readMessages([msg.key]);
   // Before any work: a change must not be made when its answer can't be sent.
   if (await stoppedByLimit(sock, jid)) return;
+  if (isOwnerKey(msg.key) && state.ownerJid !== jid) {
+    state.ownerJid = jid;
+    saveState();
+  }
 
   // Anything that is not plain text: say what arrived, so a message the bot
   // cannot use is visible here rather than only as a dead-end reply.
@@ -718,6 +905,17 @@ async function handle(sock, msg) {
     await send(sock, jid, { text: 'התחלנו שיחה חדשה.' });
     return;
   }
+  const cmd = !audio && !img && parseCommand(text);
+  if (cmd) {
+    log('<- command', cmd);
+    try {
+      await runCommand(sock, jid, cmd);
+    } catch (e) {
+      log('command failed:', e.message);
+      await send(sock, jid, { text: `משהו נכשל: ${e.message.slice(0, 200)}` });
+    }
+    return;
+  }
 
   log('<-', prompt.slice(0, 80));
   await sock.sendPresenceUpdate('composing', jid);
@@ -734,38 +932,20 @@ async function handle(sock, msg) {
       return;
     }
 
-    const version = promptVersion();
-    const promptChanged = promptIsStale(state, jid, version);
-    if (promptChanged) log('prompt.md changed, passing it on to the open conversation');
-    const { reply, sessionId } = await ask(
-      audio ? `${VOICE_NOTE}\n${prompt}` : prompt,
-      state.sessions[jid],
-      { readOnly: !!audio, promptChanged },
-    );
-    state.sessions[jid] = sessionId;
-    state.promptVersions = { ...state.promptVersions, [jid]: version };
-    saveState();
-
-    const web = takeWebQuestions(reply || '(אין תשובה)');
-    const { chunks, images, files } = splitReply(web.text);
-    for (const chunk of chunks) await send(sock, jid, { text: chunk });
-    for (const p of images) {
-      const file = safeOutputPath(p, '.png');
-      if (file) await send(sock, jid, { image: fs.readFileSync(file) });
-      else log('skipped image outside the allowed folders:', p);
+    let turn = audio ? `${VOICE_NOTE}\n${prompt}` : prompt;
+    // Alerts sent from a background check belong to the owner's conversation.
+    if (jid === ownerJid()) {
+      turn = withAlerts(proactiveState(state), turn);
+      saveState();
     }
-    for (const p of files) {
-      const file = safeOutputPath(p, '.pdf');
-      if (file) {
-        await send(sock, jid, {
-          document: fs.readFileSync(file),
-          mimetype: 'application/pdf',
-          fileName: path.basename(file),
-        });
-      } else log('skipped file outside the reports folder:', p);
+    const reply = await askInSession(jid, turn, { readOnly: !!audio });
+    // Preferences and decisions the agent asked to keep ("פחות מזה", "לא 2").
+    const remembered = takeRemember(reply);
+    if (remembered.notes.length) {
+      appendMemory(ROOT, remembered.notes);
+      log('remembered', remembered.notes.length, 'note(s)');
     }
-    log('->', (chunks[0] || '').slice(0, 80));
-    for (const q of web.questions) await lookUp(sock, jid, q);
+    await deliver(sock, jid, remembered.text);
   } catch (e) {
     log('claude failed:', e.message);
     const hint = /authenticat|oauth|token/i.test(e.message) ? '\nהטוקן של קלוד לא תקין, צריך להריץ setup-token מחדש.' : '';
@@ -830,6 +1010,7 @@ async function start() {
       fs.rmSync(QR_FILE, { force: true });
       fs.rmSync(path.join(ROOT, 'pairing-code.txt'), { force: true });
       log('connected as', sock.user?.id);
+      liveSock = sock;
       stableTimer = setTimeout(() => {
         failedConnects = 0;
       }, STABLE_MS);
@@ -843,6 +1024,7 @@ async function start() {
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       clearTimeout(stableTimer);
+      if (liveSock === sock) liveSock = null;
       const stop = stopReason(code);
       if (stop) {
         log(`STOPPED (${code}): ${stop}`);
@@ -969,5 +1151,10 @@ setInterval(() => {
     log('group prune failed:', e.message);
   }
 }, DAY);
+
+if (proactive.enabled) {
+  setInterval(proactiveTick, 60 * 1000);
+  log(`proactive: brief at ${proactive.briefAt}, urgent checks every ${proactive.checkEveryHours}h (max ${proactive.maxUrgentPerDay}/day)`);
+}
 
 start();
