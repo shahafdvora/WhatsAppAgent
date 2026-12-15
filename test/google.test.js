@@ -19,12 +19,16 @@ const msg = (from, hoursAgo, extra = {}) => ({
   payload: { headers: [{ name: 'From', value: from }, { name: 'Subject', value: 'נושא' }] }, ...extra,
 });
 
-test('only the two read-only scopes are ever asked for', () => {
+test('exactly these scopes: mail and Drive read-only, Docs and Sheets content; nothing broader', () => {
   assert.equal(SCOPE, 'https://www.googleapis.com/auth/gmail.readonly');
   assert.deepEqual(SCOPES, [
     'https://www.googleapis.com/auth/gmail.readonly',
     'https://www.googleapis.com/auth/drive.readonly',
+    'https://www.googleapis.com/auth/documents',
+    'https://www.googleapis.com/auth/spreadsheets',
   ]);
+  // Full Drive could delete and share; gmail.send/modify could send or change mail.
+  assert.ok(!SCOPES.some((sc) => /\/drive$|drive\.file|gmail\.(send|modify|compose)|mail\.google\.com/.test(sc)));
 });
 
 test('body: text/plain wins, HTML is stripped, nested multiparts are found', () => {

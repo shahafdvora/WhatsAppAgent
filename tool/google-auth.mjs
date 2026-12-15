@@ -2,9 +2,10 @@
 //
 //   npm run google-auth -- <path to the client_secret_….json downloaded from Google Cloud>
 //
-// Asks Google for read-only access to שחף's Gmail and Drive, and writes
-// google-token.json next to the bot. If he unticks one of the two on Google's
-// screen, the bot gets only the other. That file is a credential: it never goes to GitHub and
+// Asks Google for read-only Gmail and Drive, and for editing Docs and Sheets
+// (used only for an edit שחף approves word for word), and writes
+// google-token.json next to the bot. Whatever he unticks on Google's screen,
+// the bot does without. That file is a credential: it never goes to GitHub and
 // `npm run deploy` does not send it. Copy it to the server by hand (see README).
 
 import { spawn } from 'node:child_process';
@@ -15,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { makeGmail } from '../src/gmail.js';
-import { DRIVE_SCOPE, GMAIL_SCOPE, makeGoogleAuth, SCOPES, TOKEN_FILE } from '../src/google.js';
+import { DOCS_SCOPE, DRIVE_SCOPE, GMAIL_SCOPE, makeGoogleAuth, SCOPES, SHEETS_SCOPE, TOKEN_FILE } from '../src/google.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, TOKEN_FILE);
@@ -66,16 +67,20 @@ const server = http.createServer(async (req, res) => {
     if (!r.ok || !body.refresh_token) throw new Error(body.error_description || body.error || 'no refresh_token');
     // Keep only the read-only scopes asked for; refuse a link with neither.
     const granted = SCOPES.filter((sc) => String(body.scope || '').split(' ').includes(sc));
-    if (!granted.length) throw new Error(`neither Gmail nor Drive was granted: ${body.scope}`);
+    if (!granted.length) throw new Error(`nothing was granted: ${body.scope}`);
     const creds = { client_id: client.client_id, client_secret: client.client_secret, refresh_token: body.refresh_token };
     const email = granted.includes(GMAIL_SCOPE)
       ? await makeGmail(creds).myAddress()
       : (await makeGoogleAuth(creds).get('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).user?.emailAddress || '';
     fs.writeFileSync(OUT, JSON.stringify({ ...creds, email, scope: granted.join(' ') }, null, 2), { mode: 0o600 });
     fs.chmodSync(OUT, 0o600); // the mode above applies only to a new file
-    const what = [granted.includes(GMAIL_SCOPE) && 'ג׳ימייל', granted.includes(DRIVE_SCOPE) && 'דרייב'].filter(Boolean).join(' ו');
-    done(`${what} חוברו (קריאה בלבד) עבור ${email}. אפשר לסגור את החלון.`);
-    console.log(`\nConnected ${email}, read-only. Saved ${OUT}`);
+    const what = [
+      granted.includes(GMAIL_SCOPE) && 'ג׳ימייל (קריאה)',
+      granted.includes(DRIVE_SCOPE) && 'דרייב (קריאה)',
+      granted.includes(DOCS_SCOPE) && granted.includes(SHEETS_SCOPE) && 'עריכת מסמכים וגיליונות (רק באישור שלך)',
+    ].filter(Boolean).join(', ');
+    done(`חובר עבור ${email}: ${what}. אפשר לסגור את החלון.`);
+    console.log(`\nConnected ${email}. Saved ${OUT}`);
     console.log(`Granted: ${granted.map((sc) => sc.split('/').pop()).join(', ')}`);
     console.log('Now copy it to the server (see README, "Google").');
     server.close();

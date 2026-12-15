@@ -2,15 +2,20 @@
 // `npm run google-auth` on the PC. The token file is a credential: git and the
 // deploy never send it (see .gitignore and deploy/oracle/update.mjs).
 //
-// Both read-only scopes, and nothing else, are ever asked for: the bot cannot
-// send, delete, move or share anything in שחף's Google account.
+// Gmail and Drive are read-only. Docs and Sheets can be edited, but only by
+// code that runs an edit שחף approved word for word ("כן ע3"); nothing can
+// send mail, delete, move or share anything in his account.
 
 import fs from 'node:fs';
 import path from 'node:path';
 
 export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
-export const SCOPES = [GMAIL_SCOPE, DRIVE_SCOPE];
+// Editing: Docs and Sheets content only. These cannot delete, share or move a
+// file, and the bot uses them only for an edit שחף approved (drive-edits.js).
+export const DOCS_SCOPE = 'https://www.googleapis.com/auth/documents';
+export const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
+export const SCOPES = [GMAIL_SCOPE, DRIVE_SCOPE, DOCS_SCOPE, SHEETS_SCOPE];
 export const TOKEN_FILE = 'google-token.json';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
@@ -67,7 +72,18 @@ export function makeGoogleAuth({ client_id, client_secret, refresh_token }, { fe
     return text ? res.text() : res.json();
   }
 
-  return { token, get };
+  /** POST/PUT JSON to an API URL. */
+  async function send(method, url, body) {
+    const res = await fetchImpl(url, {
+      method,
+      headers: { authorization: `Bearer ${await token()}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    });
+    if (!res.ok) throw new Error(`Google ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+    return res.json();
+  }
+
+  return { token, get, send };
 }
 
 const MAX_LOOKUPS = 2;

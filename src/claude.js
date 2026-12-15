@@ -233,20 +233,28 @@ export function unansweredInGroup(prompt) {
  * shared files are written by others, so they never reach the session with the
  * fit-agent tools.
  */
-export const GOOGLE_ARGS = [
-  '--mcp-config', JSON.stringify({
-    mcpServers: { google: { command: process.execPath, args: [path.join(ROOT, 'src', 'google-mcp.js')] } },
-  }),
-  '--strict-mcp-config',
-  '--tools', '',
-  '--allowedTools', 'mcp__google',
-  '--no-session-persistence',
-  '--model', process.env.GOOGLE_MODEL || 'sonnet',
-  '--system-prompt-file', GOOGLE_PROMPT_FILE,
-];
+/**
+ * propose: whether the call may propose Drive edits (the edit still waits for
+ * שחף's typed approval). Only a lookup he started gets it; the brief's and
+ * the checks' Google calls do not.
+ */
+export function googleArgs({ propose = false } = {}) {
+  const server = { command: process.execPath, args: [path.join(ROOT, 'src', 'google-mcp.js')] };
+  if (propose) server.env = { GOOGLE_PROPOSE: '1' };
+  return [
+    '--mcp-config', JSON.stringify({ mcpServers: { google: server } }),
+    '--strict-mcp-config',
+    '--tools', '',
+    '--allowedTools', 'mcp__google',
+    '--no-session-persistence',
+    '--model', process.env.GOOGLE_MODEL || 'sonnet',
+    '--system-prompt-file', GOOGLE_PROMPT_FILE,
+  ];
+}
+export const GOOGLE_ARGS = googleArgs();
 
-export async function askGoogle(text) {
-  const res = await runOnce(text, GOOGLE_ARGS);
+export async function askGoogle(text, { propose = false } = {}) {
+  const res = await runOnce(text, googleArgs({ propose }));
   if (res.is_error) throw new Error(res.result || res.subtype || 'claude error');
   return (res.result || '').trim();
 }

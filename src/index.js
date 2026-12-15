@@ -23,6 +23,10 @@ import {
   unansweredInGroup,
 } from './claude.js';
 import { driveConfigured, takeDriveQuestions } from './drive.js';
+import {
+  describeEdit, editingConfigured, executeEdit, findPending, parseApproval, readPending, setStatus, takeNewPending,
+} from './drive-edits.js';
+import { readCreds } from './google.js';
 import { gmailConfigured, takeMailQuestions } from './gmail.js';
 import {
   deleteGroupMessage,
@@ -691,13 +695,52 @@ async function googleLookUp(sock, jid, question, kind) {
   }
   log(`${kind}:`, question.slice(0, 80));
   try {
-    const { chunks } = splitReply(await askGoogle(question)); // text only
+    // A lookup שחף started may propose Drive edits; each one waits for his "כן ע<n>".
+    const { chunks } = splitReply(await askGoogle(question, { propose: true })); // text only
     if (!chunks.length) throw new Error('empty answer');
     chunks[0] = `${k.icon} *${k.from}:*\n${chunks[0]}`;
     for (const chunk of chunks) await send(sock, jid, { text: chunk });
   } catch (e) {
     log(`${kind} lookup failed:`, e.message);
     await send(sock, jid, { text: `${k.icon} הבדיקה ב${k.name} נכשלה: ${e.message.slice(0, 200)}` });
+  }
+  // Each proposed edit, described by code from the stored record, not by the model.
+  for (const rec of takeNewPending(ROOT)) {
+    log(`drive edit proposed: ע${rec.id} ${rec.action} ${rec.fileName}`);
+    for (const chunk of splitReply(describeEdit(rec)).chunks) await send(sock, jid, { text: chunk });
+  }
+}
+
+/** "כן ע3" runs pending edit 3 exactly as shown, once; "לא ע3" drops it. No model is involved. */
+async function runApproval(sock, jid, { yes, id }) {
+  const found = findPending(ROOT, id);
+  if (found.error) {
+    await send(sock, jid, { text: found.error });
+    return;
+  }
+  if (!yes) {
+    setStatus(ROOT, id, 'rejected');
+    log(`drive edit ע${id} rejected`);
+    await send(sock, jid, { text: `בוטלה עריכה ע${id}. שום דבר לא השתנה.` });
+    return;
+  }
+  const creds = readCreds(ROOT);
+  if (!creds || !editingConfigured(ROOT)) {
+    await send(sock, jid, { text: 'לבוט אין הרשאת עריכה בגוגל. צריך להריץ שוב npm run google-auth ולהעתיק את הקובץ לשרת.' });
+    return;
+  }
+  try {
+    const result = await executeEdit(found.rec, creds);
+    setStatus(ROOT, id, 'done', result);
+    log(`drive edit ע${id} done:`, result.slice(0, 80));
+    await send(sock, jid, { text: `✅ ע${id}: ${result}` });
+    // The conversation learns that it happened, not the text (which may come from a file or a mail).
+    carryNotice(proactiveState(state), `עריכה בדרייב ע${id} (${found.rec.action}) אושרה ובוצעה.`);
+    saveState();
+  } catch (e) {
+    setStatus(ROOT, id, 'failed', e.message);
+    log(`drive edit ע${id} failed:`, e.message);
+    await send(sock, jid, { text: `העריכה ע${id} נכשלה ולא בוצעה: ${e.message.slice(0, 200)}` });
   }
 }
 
@@ -1116,7 +1159,9 @@ async function runCommand(sock, jid, cmd) {
   } else if (cmd === 'tasks') {
     await send(sock, jid, { text: tasksList(p) });
   } else if (cmd === 'status') {
-    await send(sock, jid, { text: statusLines(p, proactive, readMemory(ROOT)) });
+    const waiting = readPending(ROOT).edits.filter((e) => e.status === 'pending' && Date.now() - e.at < 24 * 60 * 60 * 1000);
+    const edits = waiting.length ? `\nעריכות בדרייב שמחכות לאישור: ${waiting.map((e) => `ע${e.id}`).join(', ')}.` : '';
+    await send(sock, jid, { text: statusLines(p, proactive, readMemory(ROOT)) + edits });
     const reply = await askOwner(jid, '[הודעה מהגשר: שחף כתב /סטטוס. כתוב רק רשימה קצרה של ההצעות שעדיין מחכות לאישור שלו בשיחה הזאת, עם המספרים שלהן. אם אין, כתוב: "אין הצעות שמחכות לאישור."]', { readOnly: true });
     await deliver(sock, jid, backgroundReply(reply), { web: false });
   }
@@ -1203,6 +1248,15 @@ async function handle(sock, msg) {
     delete state.sessions[jid];
     saveState();
     await send(sock, jid, { text: 'התחלנו שיחה חדשה.' });
+    return;
+  }
+  // "כן ע3" / "לא ע3": a Drive edit, handled here without the agent.
+  const approval = !img && parseApproval(text);
+  if (approval) {
+    log('<- drive edit', approval.yes ? 'yes' : 'no', approval.id);
+    if (jid !== ownerJid()) await send(sock, jid, { text: 'אישור עריכות בדרייב שמור לשחף.' });
+    else if (audio && approval.yes) await send(sock, jid, { text: 'עריכה בדרייב מאשרים רק בהודעה כתובה. כתוב לי: כן ע' + approval.id });
+    else await runApproval(sock, jid, approval);
     return;
   }
   const cmd = !audio && !img && parseCommand(text);
