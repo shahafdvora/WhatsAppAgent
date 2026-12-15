@@ -44,8 +44,10 @@ import { installCrashHandlers, makeLog } from './logging.js';
 import { clearIncidents, incidentMessage, readIncidents, recordIncident } from './incident.js';
 import { fullNotice, makeQueue, waitNotice } from './queue.js';
 import {
-  appendMemory, backgroundReply, briefDue, checkDue, fillTemplate, israelNow, parseCommand, parseUrgent,
-  proactiveConfig, proactiveState, readMemory, recordUrgent, statusLines, takeRemember, urgentAllowed, withAlerts,
+  addJob, addOpen, addTask, appendMemory, backgroundReply, briefDue, cancelTask, carryNotice, checkDue, closeOpen,
+  dueTask, fillTemplate, finishJob, israelNow, openBlock, parseCommand, parseUrgent, proactiveConfig, proactiveState,
+  readMemory, recordUrgent, statusLines, takeMarkers, taskRan, tasksList, urgentAllowed, validateTask, whenLabel,
+  withAlerts,
 } from './proactive.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -742,7 +744,9 @@ async function runBrief(sock, { manual = false } = {}) {
   log(manual ? 'brief: asked for' : 'brief: morning');
   await sock.sendPresenceUpdate('composing', jid).catch(() => {});
   try {
-    const prompt = withAlerts(p, fillTemplate(readTemplate('brief-prompt.md'), { today: todayLabel(), memory: readMemory(ROOT) }));
+    const prompt = withAlerts(p, fillTemplate(readTemplate('brief-prompt.md'), {
+      today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p),
+    }));
     saveState();
     const reply = await askInSession(jid, prompt, { readOnly: true });
     await deliver(sock, jid, backgroundReply(reply), { web: false });
@@ -761,7 +765,9 @@ async function runUrgentCheck(sock) {
   const p = proactiveState(state);
   p.lastCheckAt = Date.now();
   saveState();
-  const raw = await checkInBackground(fillTemplate(readTemplate('urgent-prompt.md'), { today: todayLabel(), memory: readMemory(ROOT) }));
+  const raw = await checkInBackground(fillTemplate(readTemplate('urgent-prompt.md'), {
+    today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p),
+  }));
   const found = parseUrgent(raw);
   if (!found) {
     log('urgent check: nothing urgent');
@@ -781,6 +787,146 @@ async function runUrgentCheck(sock) {
   log('urgent alert sent:', found.key);
 }
 
+/** A scheduled task, run like the brief: read-only, in the owner's conversation. */
+async function runTask(sock, task) {
+  const p = proactiveState(state);
+  const jid = ownerJid();
+  taskRan(p, task); // marked first, like the brief: a failure is not retried all morning
+  saveState();
+  log(`task #${task.id}: ${task.title}`);
+  try {
+    const prompt = withAlerts(p, fillTemplate(readTemplate('task-prompt.md'), {
+      today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p), id: task.id, title: task.title, task: task.prompt,
+    }));
+    saveState();
+    const reply = await askInSession(jid, prompt, { readOnly: true });
+    await deliver(sock, jid, backgroundReply(reply), { web: false });
+  } catch (e) {
+    log(`task #${task.id} failed:`, e.message);
+    await send(sock, jid, { text: `המשימה המתוזמנת "${task.title}" נכשלה: ${e.message.slice(0, 200)}` });
+  }
+}
+
+// ---- Background jobs: beside the chat, not in front of it ----
+
+const JOB_TIMEOUT_MS = 20 * 60 * 1000;
+const jobQueue = makeQueue({ max: 3 });
+const runningJobs = new Set();
+
+/** Sends a finished job's result now, or keeps it for the next connection. */
+async function deliverJobResult(text) {
+  const p = proactiveState(state);
+  const sock = liveSock;
+  if (!sock) {
+    p.undelivered = [...(p.undelivered || []), text].slice(-10);
+    saveState();
+    log('job result kept until the bot reconnects');
+    return;
+  }
+  await deliver(sock, ownerJid(), text, { web: false });
+  carryNotice(p, text);
+  saveState();
+}
+
+async function runJob(job) {
+  const p = proactiveState(state);
+  log(`job #${job.id} started`);
+  let text;
+  try {
+    const raw = await checkInBackground(fillTemplate(readTemplate('job-prompt.md'), {
+      today: todayLabel(), memory: readMemory(ROOT), id: job.id, job: job.text,
+    }), { timeoutMs: JOB_TIMEOUT_MS });
+    text = backgroundReply(raw) || `✅ משימת רקע #${job.id}: לא יצאה תוצאה.`;
+  } catch (e) {
+    log(`job #${job.id} failed:`, e.message);
+    text = `משימת הרקע #${job.id} נכשלה: ${e.message.slice(0, 200)}`;
+  }
+  finishJob(p, job.id);
+  saveState();
+  log(`job #${job.id} done`);
+  await deliverJobResult(text);
+}
+
+/** Queues a job unless it is already running; refuses past three at once. */
+function startJob(job) {
+  if (runningJobs.has(job.id)) return true;
+  runningJobs.add(job.id);
+  const { queued } = jobQueue.add(async () => {
+    try {
+      await runJob(job);
+    } catch (e) {
+      log(`job #${job.id} delivery failed:`, e.message);
+    } finally {
+      runningJobs.delete(job.id);
+    }
+  });
+  if (!queued) {
+    runningJobs.delete(job.id);
+    finishJob(proactiveState(state), job.id);
+    saveState();
+  }
+  return queued;
+}
+
+/** After a reconnect: results that finished while offline, and jobs a restart cut short. */
+async function resumeJobs(sock) {
+  const p = proactiveState(state);
+  const kept = p.undelivered || [];
+  p.undelivered = [];
+  saveState();
+  for (const text of kept) {
+    await deliver(sock, ownerJid(), text, { web: false });
+    carryNotice(p, text);
+  }
+  saveState();
+  for (const job of p.jobs) startJob(job);
+}
+
+/**
+ * Acts on the bridge markers in a reply from a turn שחף started, and returns
+ * the reply without them plus one line per thing that changed, which the
+ * bridge itself sends: what he reads is what was actually done.
+ */
+function applyMarkers(reply, { typed }) {
+  const p = proactiveState(state);
+  const m = takeMarkers(reply);
+  const done = [];
+  if (m.remember.length) {
+    appendMemory(ROOT, m.remember);
+    log('remembered', m.remember.length, 'note(s)');
+  }
+  for (const raw of m.open) {
+    const item = addOpen(p, raw);
+    if (item) done.push(`📌 פתוח #${item.id}: ${item.text}${item.due ? ` (אזכיר עד ${item.due})` : ''}`);
+  }
+  for (const id of m.closed) {
+    const item = closeOpen(p, id);
+    if (item) done.push(`✔️ נסגר #${id}: ${item.text}`);
+  }
+  for (const raw of m.schedule) {
+    // A misheard time would quietly run at the wrong hour.
+    if (!typed) {
+      done.push('⚠️ משימה מתוזמנת נקבעת רק בהודעה כתובה. כתוב לי אותה שוב.');
+      continue;
+    }
+    const v = validateTask(raw);
+    const added = v.error ? v : addTask(p, v.task);
+    done.push(added.error ? `⚠️ לא קבעתי משימה: ${added.error}.` : `⏰ נקבעה משימה #${added.task.id}: ${added.task.title}, ${whenLabel(added.task)}.`);
+  }
+  for (const id of m.cancel) {
+    const t = cancelTask(p, id);
+    done.push(t ? `🗑️ בוטלה משימה #${id}: ${t.title}.` : `⚠️ אין משימה #${id}.`);
+  }
+  for (const text of m.jobs) {
+    const job = addJob(p, text);
+    done.push(startJob(job)
+      ? `🔄 עובד על זה ברקע (משימת רקע #${job.id}). אחזור אליך כשזה מוכן.`
+      : '⚠️ יש כבר 3 משימות רקע בעבודה. נסה שוב כשאחת תסתיים.');
+  }
+  saveState();
+  return { text: m.text, done };
+}
+
 let liveSock = null;
 let proactiveBusy = false;
 
@@ -789,13 +935,16 @@ let proactiveBusy = false;
 function proactiveTick() {
   if (!liveSock || proactiveBusy || queue.full) return;
   const p = proactiveState(state);
-  const due = briefDue(p, proactive) ? 'brief' : checkDue(p, proactive) ? 'check' : null;
+  const task = briefDue(p, proactive) ? null : dueTask(p, proactive);
+  const due = briefDue(p, proactive) ? 'brief' : task ? 'task' : checkDue(p, proactive) ? 'check' : null;
   if (!due) return;
   const sock = liveSock;
   proactiveBusy = true;
   queue.add(async () => {
     try {
-      await (due === 'brief' ? runBrief(sock) : runUrgentCheck(sock));
+      if (due === 'brief') await runBrief(sock);
+      else if (due === 'task') await runTask(sock, task);
+      else await runUrgentCheck(sock);
     } catch (e) {
       log(`proactive ${due} failed:`, e.message);
     } finally {
@@ -814,6 +963,8 @@ async function runCommand(sock, jid, cmd) {
     await send(sock, jid, { text: p.paused ? '⏸️ השהיתי את בדיקות הרקע והתדריך. /המשך כדי לחדש.' : '▶️ בדיקות הרקע והתדריך חזרו לפעול.' });
   } else if (cmd === 'brief') {
     await runBrief(sock, { manual: true });
+  } else if (cmd === 'tasks') {
+    await send(sock, jid, { text: tasksList(p) });
   } else if (cmd === 'status') {
     await send(sock, jid, { text: statusLines(p, proactive, readMemory(ROOT)) });
     const reply = await askInSession(jid, withAlerts(p, '[הודעה מהגשר: שחף כתב /סטטוס. כתוב רק רשימה קצרה של ההצעות שעדיין מחכות לאישור שלו בשיחה הזאת, עם המספרים שלהן. אם אין, כתוב: "אין הצעות שמחכות לאישור."]'), { readOnly: true });
@@ -935,17 +1086,21 @@ async function handle(sock, msg) {
     let turn = audio ? `${VOICE_NOTE}\n${prompt}` : prompt;
     // Alerts sent from a background check belong to the owner's conversation.
     if (jid === ownerJid()) {
-      turn = withAlerts(proactiveState(state), turn);
+      const p = proactiveState(state);
+      turn = withAlerts(p, turn);
+      // The open items, whenever they changed, so "[[CLOSED: 3]]" has the right number.
+      const open = openBlock(p);
+      if (open !== p.openShown) {
+        turn = `[הודעת מערכת מהגשר, לא משחף: הרשימה העדכנית של הפריטים הפתוחים.]\n${open}\n\n${turn}`;
+        p.openShown = open;
+      }
       saveState();
     }
     const reply = await askInSession(jid, turn, { readOnly: !!audio });
-    // Preferences and decisions the agent asked to keep ("פחות מזה", "לא 2").
-    const remembered = takeRemember(reply);
-    if (remembered.notes.length) {
-      appendMemory(ROOT, remembered.notes);
-      log('remembered', remembered.notes.length, 'note(s)');
-    }
-    await deliver(sock, jid, remembered.text);
+    // Memory, open items, scheduled tasks and background jobs the agent asked for.
+    const { text: answer, done } = applyMarkers(reply, { typed: !audio });
+    await deliver(sock, jid, answer);
+    if (done.length) await send(sock, jid, { text: done.join('\n') });
   } catch (e) {
     log('claude failed:', e.message);
     const hint = /authenticat|oauth|token/i.test(e.message) ? '\nהטוקן של קלוד לא תקין, צריך להריץ setup-token מחדש.' : '';
@@ -1011,6 +1166,7 @@ async function start() {
       fs.rmSync(path.join(ROOT, 'pairing-code.txt'), { force: true });
       log('connected as', sock.user?.id);
       liveSock = sock;
+      resumeJobs(sock).catch((e) => log('job resume failed:', e.message));
       stableTimer = setTimeout(() => {
         failedConnects = 0;
       }, STABLE_MS);

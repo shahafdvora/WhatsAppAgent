@@ -88,7 +88,7 @@ export function findClaudeExe() {
   return path.join(base, newest, 'claude.exe');
 }
 
-function runOnce(text, extraArgs) {
+function runOnce(text, extraArgs, { timeoutMs = TURN_TIMEOUT_MS } = {}) {
   const args = ['-p', '--output-format', 'json', ...extraArgs];
 
   return new Promise((resolve, reject) => {
@@ -105,7 +105,7 @@ function runOnce(text, extraArgs) {
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error('timeout'));
-    }, TURN_TIMEOUT_MS);
+    }, timeoutMs);
 
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
@@ -215,8 +215,8 @@ export function answerFromGroup(prompt) {
  * saved, and no conversation behind it. What it finds goes to שחף only
  * through the bridge, which decides whether it is worth a message.
  */
-export async function checkInBackground(text) {
-  const res = await runOnce(text, [...READ_ONLY_AGENT_ARGS, '--no-session-persistence']);
+export async function checkInBackground(text, { timeoutMs } = {}) {
+  const res = await runOnce(text, [...READ_ONLY_AGENT_ARGS, '--no-session-persistence'], { timeoutMs });
   if (res.is_error) throw new Error(res.result || res.subtype || 'claude error');
   return (res.result || '').trim();
 }

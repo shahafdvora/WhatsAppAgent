@@ -5,8 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
-  appendMemory, backgroundReply, briefDue, checkDue, fillTemplate, israelNow, parseCommand, parseUrgent,
-  proactiveConfig, proactiveState, readMemory, recordUrgent, statusLines, takeRemember, urgentAllowed, withAlerts,
+  addJob, addOpen, addTask, appendMemory, backgroundReply, briefDue, cancelTask, checkDue, closeOpen, dueTask,
+  fillTemplate, finishJob, israelNow, openBlock, parseCommand, parseUrgent, proactiveConfig, proactiveState,
+  readMemory, recordUrgent, statusLines, takeMarkers, takeRemember, taskRan, tasksList, urgentAllowed, validateTask,
+  whenLabel, withAlerts,
 } from '../src/proactive.js';
 
 // 15/12/2026 in Israel is UTC+2.
@@ -18,6 +20,8 @@ test('defaults are what שחף asked for', () => {
   assert.equal(cfg.enabled, true);
   assert.equal(cfg.briefAt, '07:30');
   assert.equal(cfg.maxUrgentPerDay, 2);
+  assert.equal(cfg.checkEveryHours, 6);
+  assert.equal(cfg.checkTo, '22:00');
   assert.equal(proactiveConfig({ PROACTIVE: 'off' }).enabled, false);
   assert.equal(proactiveConfig({ PROACTIVE_BRIEF_AT: 'bad' }).briefAt, '07:30');
   assert.equal(proactiveConfig({ PROACTIVE_CHECK_HOURS: '0' }).checkEveryHours, 0);
@@ -53,10 +57,11 @@ test('urgent checks: only in hours, after the brief, spaced, and not past the da
   p.lastBriefDate = '2026-12-15';
   assert.equal(checkDue(p, cfg, at('08:59')), false);
   assert.equal(checkDue(p, cfg, at('09:30')), true);
-  assert.equal(checkDue(p, cfg, at('21:00')), false);
+  assert.equal(checkDue(p, cfg, at('21:59')), true);
+  assert.equal(checkDue(p, cfg, at('22:00')), false);
   p.lastCheckAt = at('09:30');
-  assert.equal(checkDue(p, cfg, at('12:29')), false);
-  assert.equal(checkDue(p, cfg, at('12:30')), true);
+  assert.equal(checkDue(p, cfg, at('15:29')), false, 'about every 6 hours');
+  assert.equal(checkDue(p, cfg, at('15:30')), true);
   recordUrgent(p, 'a', 'x', at('10:00'));
   recordUrgent(p, 'b', 'y', at('11:00'));
   assert.equal(checkDue(p, cfg, at('15:00')), false, 'two sent today: no point checking');
@@ -132,4 +137,92 @@ test('status says what runs and what is used up', () => {
   assert.match(s, /היום כבר נשלח/);
   assert.match(s, /נשלחו היום 1 מתוך 2/);
   assert.match(s, /העדפות שמורות: 2/);
+});
+
+test('/משימות is a command', () => {
+  assert.equal(parseCommand('/משימות'), 'tasks');
+});
+
+test('all bridge markers come out of the reply; background turns keep none', () => {
+  const reply = 'בסדר.\n[[OPEN: לבדוק עם דני | 2026-12-20]]\n[[CLOSED: #3]]\n'
+    + '[[SCHEDULE: {"title":"סיכום","prompt":"p","time":"08:00","days":[0]}]]\n[[CANCEL_TASK: 2]]\n[[JOB: נתח את כולם]]';
+  const m = takeMarkers(reply);
+  assert.equal(m.text, 'בסדר.');
+  assert.deepEqual(m.open, ['לבדוק עם דני | 2026-12-20']);
+  assert.deepEqual(m.closed, [3]);
+  assert.deepEqual(m.cancel, [2]);
+  assert.deepEqual(m.jobs, ['נתח את כולם']);
+  assert.equal(JSON.parse(m.schedule[0]).days[0], 0);
+  assert.equal(backgroundReply(reply), 'בסדר.');
+});
+
+test('open items: numbered, optional date, closed ones move to the closed list', () => {
+  const p = fresh();
+  const a = addOpen(p, 'לחכות לתשובה מדני | 2026-12-20', at('10:00'));
+  const b = addOpen(p, 'להזמין משקולות', at('10:00'));
+  assert.deepEqual([a.id, a.due, b.id, b.due], [1, '2026-12-20', 2, undefined]);
+  assert.equal(addOpen(p, ' | 2026-12-20'), null);
+  assert.equal(closeOpen(p, 1, at('11:00')).text, 'לחכות לתשובה מדני');
+  assert.equal(closeOpen(p, 1), null);
+  const block = openBlock(p);
+  assert.match(block, /#2 להזמין משקולות/);
+  assert.match(block, /<נסגרו_לאחרונה>\n#1 לחכות לתשובה מדני \(נסגר 2026-12-15\)/);
+});
+
+test('scheduled tasks are checked before they are kept', () => {
+  const ok = validateTask('{"title":"סיכום שבועי","prompt":"תסכם","time":"08:00","days":[0, 0]}', at('10:00'));
+  assert.deepEqual(ok.task, { title: 'סיכום שבועי', prompt: 'תסכם', time: '08:00', days: [0] });
+  assert.match(validateTask('not json').error, /לקרוא/);
+  assert.match(validateTask({ title: 't', prompt: 'p', time: '25:00' }).error, /שעה/);
+  assert.match(validateTask({ title: 't', prompt: 'p', time: '08:00', days: [7] }).error, /ימים/);
+  assert.match(validateTask({ title: 't', prompt: 'p', time: '08:00', date: '2026-12-14' }, at('10:00')).error, /עבר/);
+  assert.ok(validateTask({ title: 't', prompt: 'p', time: '18:00', date: '2026-12-15' }, at('10:00')).task);
+});
+
+test('a weekly task runs on its day, once, and up to 3 hours late', () => {
+  const p = fresh();
+  const { task } = addTask(p, { title: 'סיכום', prompt: 'p', time: '08:00', days: [0] }); // Sunday
+  const sunday = '2026-12-20';
+  assert.equal(dueTask(p, cfg, at('07:59', sunday)), null);
+  assert.equal(dueTask(p, cfg, at('08:00', sunday)).id, task.id);
+  assert.equal(dueTask(p, cfg, at('11:00', sunday)), null);
+  assert.equal(dueTask(p, cfg, at('08:00', '2026-12-21')), null, 'Monday');
+  taskRan(p, task, at('08:00', sunday));
+  assert.equal(dueTask(p, cfg, at('09:00', sunday)), null);
+  p.paused = true;
+  assert.equal(dueTask(p, cfg, at('08:00', '2026-12-27')), null, 'paused');
+});
+
+test('a one-time task runs once and is gone', () => {
+  const p = fresh();
+  const { task } = addTask(p, { title: 'מעקב', prompt: 'p', time: '18:00', date: '2026-12-16' });
+  assert.equal(whenLabel(task), 'ב-16/12 ב-18:00');
+  assert.equal(dueTask(p, cfg, at('18:00', '2026-12-15')), null);
+  assert.equal(dueTask(p, cfg, at('18:00', '2026-12-16')).id, task.id);
+  taskRan(p, task, at('18:00', '2026-12-16'));
+  assert.equal(p.tasks.length, 0);
+});
+
+test('task list, labels and cancel', () => {
+  const p = fresh();
+  assert.equal(tasksList(p), 'אין משימות מתוזמנות.');
+  addTask(p, { title: 'א', prompt: 'p', time: '07:00' });
+  addTask(p, { title: 'ב', prompt: 'p', time: '08:00', days: [0, 4] });
+  assert.match(tasksList(p), /#1 א: כל יום ב-07:00\n#2 ב: כל יום ראשון, חמישי ב-08:00/);
+  assert.equal(cancelTask(p, 1).title, 'א');
+  assert.equal(cancelTask(p, 1), null);
+  for (let i = 0; i < 19; i++) addTask(p, { title: 'x', prompt: 'p', time: '08:00' });
+  assert.match(addTask(p, { title: 'y', prompt: 'p', time: '08:00' }).error, /20/);
+});
+
+test('jobs are numbered and removed when finished', () => {
+  const p = fresh();
+  const a = addJob(p, 'א');
+  const b = addJob(p, 'ב');
+  finishJob(p, a.id);
+  assert.deepEqual(p.jobs.map((j) => j.id), [b.id]);
+});
+
+test('templates fill any named value, even one with $ in it', () => {
+  assert.equal(fillTemplate('#{{ID}} {{TASK}} {{OPEN}}', { today: '', memory: '', open: 'O', id: 3, task: 'עלות $1' }), '#3 עלות $1 O');
 });

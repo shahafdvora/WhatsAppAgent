@@ -31,9 +31,9 @@ export function proactiveConfig(env = process.env) {
     // A bot that was down at 07:30 still sends the brief if it is back by then.
     briefLateUntil: time(env.PROACTIVE_BRIEF_LATE_UNTIL, '11:00'),
     // Urgent checks between these hours only. 0 hours turns them off.
-    checkEveryHours: num(env.PROACTIVE_CHECK_HOURS, 3),
+    checkEveryHours: num(env.PROACTIVE_CHECK_HOURS, 6),
     checkFrom: time(env.PROACTIVE_CHECK_FROM, '09:00'),
-    checkTo: time(env.PROACTIVE_CHECK_TO, '21:00'),
+    checkTo: time(env.PROACTIVE_CHECK_TO, '22:00'),
     maxUrgentPerDay: num(env.PROACTIVE_MAX_URGENT, 2),
   };
 }
@@ -63,6 +63,13 @@ export function proactiveState(state) {
   p.urgent ??= { date: null, count: 0 };
   p.alertKeys ??= [];
   p.unseenAlerts ??= [];
+  p.tasks ??= [];
+  p.nextTaskId ??= 1;
+  p.jobs ??= [];
+  p.nextJobId ??= 1;
+  p.open ??= [];
+  p.closed ??= [];
+  p.nextOpenId ??= 1;
   return p;
 }
 
@@ -104,6 +111,11 @@ export function recordUrgent(p, key, text, now = Date.now()) {
   const { date } = israelNow(now);
   p.urgent = { date, count: urgentToday(p, now) + 1 };
   p.alertKeys = [...p.alertKeys.filter((a) => now - a.at < 7 * DAY), { key, at: now }];
+  carryNotice(p, text);
+}
+
+/** Something sent outside the conversation, for its next turn to know about. */
+export function carryNotice(p, text) {
   p.unseenAlerts = [...p.unseenAlerts, text].slice(-5);
 }
 
@@ -115,13 +127,13 @@ export function withAlerts(p, text) {
   if (!p.unseenAlerts.length) return text;
   const alerts = p.unseenAlerts.map((a) => `<התראה>\n${a}\n</התראה>`).join('\n');
   p.unseenAlerts = [];
-  return `[הודעת מערכת מהגשר, לא משחף: מאז ההודעה הקודמת שלחת לו את ההתראות הדחופות האלה מבדיקת רקע.]\n${alerts}\n\n${text}`;
+  return `[הודעת מערכת מהגשר, לא משחף: מאז ההודעה הקודמת נשלחו לו ההודעות האלה מבדיקות ומשימות ברקע.]\n${alerts}\n\n${text}`;
 }
 
-/** /השהה, /המשך, /תדריך, /סטטוס, or null. */
+/** /השהה, /המשך, /תדריך, /סטטוס, /משימות, or null. */
 export function parseCommand(text) {
-  const m = String(text || '').trim().match(/^\/(השהה|המשך|תדריך|סטטוס)[\s.!]*$/);
-  return m ? { השהה: 'pause', המשך: 'resume', תדריך: 'brief', סטטוס: 'status' }[m[1]] : null;
+  const m = String(text || '').trim().match(/^\/(השהה|המשך|תדריך|סטטוס|משימות)[\s.!]*$/);
+  return m ? { השהה: 'pause', המשך: 'resume', תדריך: 'brief', סטטוס: 'status', משימות: 'tasks' }[m[1]] : null;
 }
 
 // ---- Memory ----
@@ -158,35 +170,186 @@ export function appendMemory(root, notes, now = Date.now()) {
   fs.writeFileSync(memoryPath(root), HEADER + lines.slice(-MAX_NOTES).join('\n') + '\n');
 }
 
-/** Pulls [[REMEMBER: …]] out of a reply. */
-export function takeRemember(reply) {
-  const notes = [];
+// Every instruction the agent can give the bridge, other than [[WEB]],
+// [[IMAGE]] and [[FILE]]. Only a turn שחף started may use them.
+const MARKERS = ['REMEMBER', 'OPEN', 'CLOSED', 'SCHEDULE', 'CANCEL_TASK', 'JOB'];
+const MARKER_RE = new RegExp(`\\[\\[(${MARKERS.join('|')}):\\s*([\\s\\S]+?)\\s*\\]\\]`, 'g');
+
+/** Pulls every bridge marker out of a reply: { text, remember, open, closed, schedule, cancel, jobs }. */
+export function takeMarkers(reply) {
+  const out = { remember: [], open: [], closed: [], schedule: [], cancel: [], jobs: [] };
+  const key = { REMEMBER: 'remember', OPEN: 'open', CLOSED: 'closed', SCHEDULE: 'schedule', CANCEL_TASK: 'cancel', JOB: 'jobs' };
   const text = String(reply ?? '')
-    .replace(/\[\[REMEMBER:\s*([\s\S]+?)\s*\]\]/g, (_, n) => {
-      const one = n.replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE);
-      if (one) notes.push(one);
+    .replace(MARKER_RE, (_, kind, body) => {
+      out[key[kind]].push(kind === 'SCHEDULE' || kind === 'JOB' ? body.trim() : body.replace(/\s+/g, ' ').trim());
       return '';
     })
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return { text, notes: notes.slice(0, 5) };
+  out.remember = out.remember.filter(Boolean).map((n) => n.slice(0, MAX_NOTE)).slice(0, 5);
+  out.open = out.open.filter(Boolean).slice(0, 5);
+  out.closed = out.closed.map((c) => Number(String(c).replace(/^#/, ''))).filter(Number.isInteger).slice(0, 10);
+  out.cancel = out.cancel.map((c) => Number(String(c).replace(/^#/, ''))).filter(Number.isInteger).slice(0, 10);
+  out.schedule = out.schedule.slice(0, 3);
+  out.jobs = out.jobs.filter(Boolean).map((j) => j.slice(0, 2000)).slice(0, 2);
+  return { text, ...out };
+}
+
+/** Pulls [[REMEMBER: …]] out of a reply (kept for callers that need only that). */
+export function takeRemember(reply) {
+  const { text, remember } = takeMarkers(reply);
+  return { text, notes: remember };
 }
 
 /**
- * What a background turn may send: no memory notes (a note must come from a
- * turn שחף started) and no web lookups (nobody asked a question).
+ * What a background turn may send: no bridge markers (memory, tasks and jobs
+ * come only from a turn שחף started) and no web lookups (nobody asked).
  */
 export function backgroundReply(reply) {
-  return takeRemember(reply).text.replace(/\[\[WEB:\s*[\s\S]+?\]\]/g, '').trim();
+  return takeMarkers(reply).text.replace(/\[\[WEB:\s*[\s\S]+?\]\]/g, '').trim();
+}
+
+// ---- Open items: what is still open, and what was closed ----
+// "[[OPEN: לבדוק עם דני את הברך | 2026-12-20]]" adds one, with an optional
+// date to raise it by. "[[CLOSED: 3]]" closes #3. The brief sees both lists,
+// so it raises what is due and does not raise what is done.
+
+const MAX_OPEN = 30;
+
+export function addOpen(p, raw, now = Date.now()) {
+  const [what, due] = String(raw).split('|').map((x) => x.trim());
+  if (!what) return null;
+  const item = { id: p.nextOpenId++, text: what.slice(0, 200), since: israelNow(now).date };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(due || '')) item.due = due;
+  p.open = [...p.open, item].slice(-MAX_OPEN);
+  return item;
+}
+
+export function closeOpen(p, id, now = Date.now()) {
+  const item = p.open.find((o) => o.id === id);
+  if (!item) return null;
+  p.open = p.open.filter((o) => o.id !== id);
+  p.closed = [...p.closed, { ...item, closed: israelNow(now).date }].slice(-20);
+  return item;
+}
+
+/** The open items, and the last few closed, as text for a prompt. */
+export function openBlock(p) {
+  const open = p.open.map((o) => `#${o.id} ${o.text} (מ-${o.since}${o.due ? `, להעלות עד ${o.due}` : ''})`);
+  const closed = p.closed.slice(-5).map((o) => `#${o.id} ${o.text} (נסגר ${o.closed})`);
+  return `<פתוחים>\n${open.join('\n') || '(אין)'}\n</פתוחים>\n<נסגרו_לאחרונה>\n${closed.join('\n') || '(אין)'}\n</נסגרו_לאחרונה>`;
+}
+
+// ---- Scheduled tasks ----
+// [[SCHEDULE: {"title": "סיכום שבועי", "prompt": "...", "time": "08:00", "days": [0]}]]
+// days: 0 = Sunday … 6 = Saturday, left out = every day. "date" instead of
+// days makes it run once. A task runs like the brief: read-only, in the
+// owner's conversation, so "כן 1" afterwards works.
+
+const MAX_TASKS = 20;
+const TASK_LATE_MIN = 180;
+const DAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+
+const weekday = (date) => new Date(`${date}T12:00:00Z`).getUTCDay();
+
+/** A task from the agent's JSON, checked, or { error }. */
+export function validateTask(raw, now = Date.now()) {
+  let spec;
+  try {
+    spec = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return { error: 'לא הצלחתי לקרוא את פרטי המשימה' };
+  }
+  const title = String(spec?.title || '').trim().slice(0, 60);
+  const prompt = String(spec?.prompt || '').trim().slice(0, 1000);
+  const time = String(spec?.time || '').trim();
+  if (!title || !prompt) return { error: 'חסר שם או תוכן למשימה' };
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return { error: 'שעה לא תקינה' };
+  const task = { title, prompt, time };
+  if (spec.date !== undefined && spec.date !== null) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(spec.date)) return { error: 'תאריך לא תקין' };
+    const today = israelNow(now);
+    if (spec.date < today.date || (spec.date === today.date && toMinutes(time) + TASK_LATE_MIN <= today.minutes)) {
+      return { error: 'המועד כבר עבר' };
+    }
+    task.date = spec.date;
+  } else if (spec.days !== undefined && spec.days !== null) {
+    const days = [...new Set((Array.isArray(spec.days) ? spec.days : [spec.days]).map(Number))];
+    if (!days.length || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) return { error: 'ימים לא תקינים' };
+    task.days = days.sort();
+  }
+  return { task };
+}
+
+export function addTask(p, task, now = Date.now()) {
+  if (p.tasks.length >= MAX_TASKS) return { error: `יש כבר ${MAX_TASKS} משימות. בטל אחת קודם.` };
+  const t = { id: p.nextTaskId++, ...task, created: israelNow(now).date, lastRunDate: null };
+  p.tasks.push(t);
+  return { task: t };
+}
+
+export function cancelTask(p, id) {
+  const t = p.tasks.find((x) => x.id === id);
+  if (t) p.tasks = p.tasks.filter((x) => x.id !== id);
+  return t || null;
+}
+
+/** "כל יום ראשון ב-08:00", "ב-20/12 ב-18:00", "כל יום ב-07:00". */
+export function whenLabel(t) {
+  if (t.date) return `ב-${t.date.slice(8, 10)}/${t.date.slice(5, 7)} ב-${t.time}`;
+  if (!t.days || t.days.length === 7) return `כל יום ב-${t.time}`;
+  return `כל יום ${t.days.map((d) => DAY_NAMES[d]).join(', ')} ב-${t.time}`;
+}
+
+/** The first task due now, if any. Late by up to 3 hours still runs, once. */
+export function dueTask(p, cfg, now = Date.now()) {
+  if (!cfg.enabled || p.paused) return null;
+  const { date, minutes } = israelNow(now);
+  return p.tasks.find((t) => {
+    if (t.lastRunDate === date) return false;
+    if (t.date ? t.date !== date : t.days && !t.days.includes(weekday(date))) return false;
+    const at = toMinutes(t.time);
+    return minutes >= at && minutes < at + TASK_LATE_MIN;
+  }) || null;
+}
+
+/** Marks a run; a one-time task is removed. */
+export function taskRan(p, t, now = Date.now()) {
+  t.lastRunDate = israelNow(now).date;
+  if (t.date) p.tasks = p.tasks.filter((x) => x.id !== t.id);
+}
+
+export function tasksList(p) {
+  if (!p.tasks.length) return 'אין משימות מתוזמנות.';
+  return ['*משימות מתוזמנות:*', ...p.tasks.map((t) => `#${t.id} ${t.title}: ${whenLabel(t)}`)].join('\n');
+}
+
+// ---- Background jobs ----
+// [[JOB: <full, self-contained description>]]: work that takes a while. It
+// runs read-only in a fresh session, beside the chat rather than in front of
+// it, and the result comes back to שחף with proposals for anything to do.
+
+export function addJob(p, text) {
+  const job = { id: p.nextJobId++, text };
+  p.jobs = [...p.jobs, job];
+  return job;
+}
+
+export function finishJob(p, id) {
+  p.jobs = p.jobs.filter((j) => j.id !== id);
 }
 
 // ---- Prompts ----
 
-/** Fills {{TODAY}} and {{MEMORY}} in a template. */
-export function fillTemplate(template, { today, memory }) {
-  return template
+/** Fills {{TODAY}}, {{MEMORY}}, {{OPEN}} and any other {{NAME}} given. */
+export function fillTemplate(template, { today, memory, open = '', ...rest }) {
+  let out = template
     .replace(/\r\n/g, '\n')
-    .replace(/\{\{TODAY\}\}/g, today)
-    .replace(/\{\{MEMORY\}\}/g, memory.trim() || '(ריק: עדיין אין העדפות שמורות)');
+    .replace(/\{\{TODAY\}\}/g, () => today)
+    .replace(/\{\{MEMORY\}\}/g, () => memory.trim() || '(ריק: עדיין אין העדפות שמורות)')
+    .replace(/\{\{OPEN\}\}/g, () => open);
+  for (const [k, v] of Object.entries(rest)) out = out.replace(new RegExp(`\\{\\{${k.toUpperCase()}\\}\\}`, 'g'), () => String(v));
+  return out;
 }
 
 /**
@@ -219,5 +382,10 @@ export function statusLines(p, cfg, memory, now = Date.now()) {
   ];
   const notes = memory.split('\n').filter(Boolean);
   lines.push(notes.length ? `העדפות שמורות: ${notes.length} (בקובץ ${MEMORY_FILE}).` : 'אין עדיין העדפות שמורות.');
+  lines.push(p.tasks.length ? `משימות מתוזמנות: ${p.tasks.length} (/משימות לרשימה).` : 'אין משימות מתוזמנות.');
+  if (p.jobs.length) lines.push(`בעבודה ברקע: ${p.jobs.map((j) => `#${j.id}`).join(', ')}.`);
+  lines.push(p.open.length
+    ? `*פתוח:*\n${p.open.map((o) => `#${o.id} ${o.text}${o.due ? ` (עד ${o.due})` : ''}`).join('\n')}`
+    : 'אין פריטים פתוחים.');
   return lines.join('\n');
 }
