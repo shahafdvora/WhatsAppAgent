@@ -269,3 +269,22 @@ test('the week as the bot saw it: closed items and decisions of the last 7 days 
   assert.doesNotMatch(week, /ישנה/);
   assert.match(week, /התראות דחופות שנשלחו השבוע: 1\. פריטים פתוחים: 1\./);
 });
+
+import { selfDescription } from '../src/proactive.js';
+
+test('the agent is told the real schedule, so "when is the brief?" has an answer', () => {
+  const cfg = proactiveConfig({ PROACTIVE_BRIEF_AT: '07:30', PROACTIVE_WEEKLY_DAY: '5', PROACTIVE_WEEKLY_AT: '08:00' });
+  const p = proactiveState({});
+  const text = selfDescription(p, cfg, { mail: true, drive: true, defaultAccount: 'me@x.com', otherAccounts: ['biz@x.com', 'me@x.com'] });
+  assert.match(text, /תדריך בוקר: כל יום ב-07:30/);
+  assert.match(text, /כל 6 שעות בין 09:00 ל-22:00/);
+  assert.match(text, /כל יום שישי ב-08:00/);
+  assert.match(text, /מייל שמחכה לתשובה/);
+  assert.match(text, /מהחשבון me@x\.com\. biz@x\.com רק כששחף מבקש/);
+  assert.match(text, /אין משימות מתוזמנות/);
+  assert.equal(selfDescription(p, cfg), selfDescription(p, cfg), 'the same settings give the same text, so the prompt is not resent');
+  p.paused = true;
+  assert.match(selfDescription(p, cfg), /מושהה/);
+  assert.match(selfDescription(p, proactiveConfig({ PROACTIVE: 'off' })), /כבוי/);
+  assert.doesNotMatch(selfDescription(proactiveState({}), cfg), /מייל/, 'no Google link: no mail promised');
+});

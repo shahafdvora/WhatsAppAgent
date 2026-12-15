@@ -13,6 +13,7 @@ import { inboxDir } from './inbox.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_CONFIG = path.join(ROOT, 'mcp.json');
 const PROMPT_FILE = path.join(ROOT, 'prompt.md');
+const LIVE_PROMPT_FILE = path.join(ROOT, '.prompt-live.md');
 const GROUP_SEARCH_PROMPT_FILE = path.join(ROOT, 'group-search-prompt.md');
 const GROUP_PROMPT_FILE = path.join(ROOT, 'group-prompt.md');
 const WEB_PROMPT_FILE = path.join(ROOT, 'web-prompt.md');
@@ -55,7 +56,7 @@ const agentArgs = (allowed) => [
   // comma-separated value (checked 14/12/2026: a list of values makes the CLI
   // stop before granting any tool).
   '--allowedTools', [...allowed, ...BUILT_INS].join(','),
-  '--append-system-prompt-file', PROMPT_FILE,
+  '--append-system-prompt-file', LIVE_PROMPT_FILE,
 ];
 
 /** What a typed message gets; exported for the tests. */
@@ -129,7 +130,29 @@ function runOnce(text, extraArgs, { timeoutMs = TURN_TIMEOUT_MS } = {}) {
   });
 }
 
-const readPrompt = () => fs.readFileSync(PROMPT_FILE, 'utf8').replace(/\r\n/g, '\n'); // PC and server differ
+const readBasePrompt = () => fs.readFileSync(PROMPT_FILE, 'utf8').replace(/\r\n/g, '\n'); // PC and server differ
+
+// What the agent reads: prompt.md, then what the bridge says about itself
+// (its schedule and settings, see selfDescription). Written to a file of its
+// own because the CLI takes the prompt as a file; git and the deploy skip it.
+let promptExtra = '';
+const readPrompt = () => (promptExtra ? `${readBasePrompt().trimEnd()}\n\n${promptExtra}\n` : readBasePrompt());
+
+function writeLivePrompt() {
+  const text = readPrompt();
+  try {
+    if (fs.readFileSync(LIVE_PROMPT_FILE, 'utf8') === text) return;
+  } catch {
+    // not written yet
+  }
+  fs.writeFileSync(LIVE_PROMPT_FILE, text);
+}
+
+/** The bridge's description of itself, added after prompt.md. */
+export function setPromptExtra(text) {
+  promptExtra = String(text || '').trim();
+  writeLivePrompt();
+}
 
 export function promptVersion(prompt = readPrompt()) {
   return createHash('sha256').update(prompt.replace(/\r\n/g, '\n')).digest('hex').slice(0, 16);
@@ -167,6 +190,7 @@ export function withNewPrompt(text, prompt = readPrompt()) {
  * promptChanged: the session began with an older prompt.md.
  */
 export async function ask(text, sessionId, { readOnly = false, promptChanged = false } = {}) {
+  writeLivePrompt(); // prompt.md may have changed since the last turn
   const args = agentArgs(readOnly ? READ_ONLY_TOOLS : ALL_TOOLS);
   let res;
   try {
@@ -217,6 +241,7 @@ export function answerFromGroup(prompt) {
  * through the bridge, which decides whether it is worth a message.
  */
 export async function checkInBackground(text, { timeoutMs } = {}) {
+  writeLivePrompt();
   const res = await runOnce(text, [...READ_ONLY_AGENT_ARGS, '--no-session-persistence'], { timeoutMs });
   if (res.is_error) throw new Error(res.result || res.subtype || 'claude error');
   return (res.result || '').trim();

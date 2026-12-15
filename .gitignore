@@ -28,3 +28,6 @@ google-token*.json
 drive-pending.json
 drive-pending.json.tmp
 client_secret*.json
+
+# prompt.md plus what the bridge says about itself, written at run time
+.prompt-live.md

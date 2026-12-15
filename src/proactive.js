@@ -428,3 +428,42 @@ export function statusLines(p, cfg, memory, now = Date.now()) {
     : 'אין פריטים פתוחים.');
   return lines.join('\n');
 }
+
+/**
+ * What the bridge does on its own, as it is set up right now, for the agent's
+ * instructions. Without it the agent knows there is a brief but not when, and
+ * answers "I don't know" to "when is the brief?" (15/12/2026). Built from the
+ * real settings, so it cannot drift from them. It changes only when a setting,
+ * the pause or the task list changes: each change reaches the open
+ * conversation once, like any change to prompt.md.
+ */
+export function selfDescription(p, cfg, { mail = false, drive = false, defaultAccount = '', otherAccounts = [] } = {}) {
+  if (!cfg.enabled) {
+    return '## מה הגשר עושה בעצמו\nהסוכן היוזם כבוי בהגדרות (PROACTIVE=off): אין תדריך, אין בדיקות ואין סיכום שבועי.';
+  }
+  const google = mail || drive;
+  const lines = [
+    '## מה הגשר עושה בעצמו, כפי שהוא מוגדר עכשיו',
+    'הגשר כותב את זה מההגדרות האמיתיות שלו ומעדכן כשמשהו משתנה. כששחף שואל מתי או מה, ענה מכאן.',
+    p.paused ? '• מצב: *מושהה*. שום דבר מהרשימה לא נשלח עד ששחף כותב /המשך.' : '• מצב: פעיל.',
+    `• תדריך בוקר: כל יום ב-${cfg.briefAt} (אם הבוט היה למטה, נשלח באיחור עד ${cfg.briefLateUntil}). ` +
+      'בודק: מתאמנים שלא דיווחו אימון 5 ימים או יותר, יומני תזונה ריקים 3 ימים ברצף, תוכניות שמסתיימות השבוע, ' +
+      'אירועים ביומן להיום ולמחר, ופריטים פתוחים שהגיע זמנם. אחריו הודעה על שאלות שלא נענו בקבוצות (אם יש)' +
+      (mail ? ', והודעה על מייל שמחכה לתשובה.' : '.'),
+    cfg.checkEveryHours && cfg.maxUrgentPerDay
+      ? `• בדיקה דחופה: כל ${cfg.checkEveryHours} שעות בין ${cfg.checkFrom} ל-${cfg.checkTo}, על המתאמנים והיומן` +
+        `${mail ? ' ועל המייל' : ''}. הודעה נשלחת רק אם משהו לא יכול לחכות לתדריך, עד ${cfg.maxUrgentPerDay} ביום, ואותו עניין לא חוזר בתוך שבוע.`
+      : '• בדיקות דחופות: כבויות.',
+    `• סיכום שבועי עם לקחים: כל יום ${DAY_NAMES[cfg.weeklyDay]} ב-${cfg.weeklyAt}: העסק, המתאמנים והעבודה של שחף מול השבוע שלפני` +
+      `${google ? ', וחלק נפרד ממייל ודרייב' : ''}.`,
+    `• ${tasksList(p).replace(/\n/g, '\n  ')}`,
+  ];
+  if (google) {
+    const others = otherAccounts.filter((a) => a && a !== defaultAccount);
+    lines.push(`• גוגל: ${[mail && 'מייל', drive && 'דרייב'].filter(Boolean).join(' ו')}` +
+      (defaultAccount ? ` מהחשבון ${defaultAccount}` : '') +
+      (others.length ? `. ${others.join(', ')} רק כששחף מבקש אותו בשם.` : '.'));
+  }
+  lines.push('• השעות והימים נקבעים בהגדרות של הגשר, לא בשיחה. /סטטוס מראה את המצב, /תדריך ו-/שבועי מריצים עכשיו, /השהה ו-/המשך עוצרים ומחזירים.');
+  return lines.join('\n');
+}

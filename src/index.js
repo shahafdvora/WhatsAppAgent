@@ -19,14 +19,14 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
 import {
-  answerFromGroup, answerFromWeb, ask, askGoogle, checkInBackground, planGroupSearch, promptIsStale, promptVersion,
+  answerFromGroup, answerFromWeb, ask, askGoogle, checkInBackground, planGroupSearch, promptIsStale, promptVersion, setPromptExtra,
   unansweredInGroup,
 } from './claude.js';
 import { driveConfigured, takeDriveQuestions } from './drive.js';
 import {
   describeEdit, editingConfigured, executeEdit, findPending, parseApproval, readPending, setStatus, takeNewPending,
 } from './drive-edits.js';
-import { readCreds } from './google.js';
+import { readAccounts, readCreds } from './google.js';
 import { gmailConfigured, takeMailQuestions } from './gmail.js';
 import {
   deleteGroupMessage,
@@ -51,7 +51,7 @@ import { installCrashHandlers, makeLog } from './logging.js';
 import { clearIncidents, incidentMessage, readIncidents, recordIncident } from './incident.js';
 import { fullNotice, makeQueue, waitNotice } from './queue.js';
 import {
-  addJob, addOpen, addTask, appendMemory, backgroundReply, briefDue, cancelTask, carryNotice, checkDue, closeOpen,
+  addJob, addOpen, addTask, appendMemory, backgroundReply, briefDue, selfDescription, cancelTask, carryNotice, checkDue, closeOpen,
   dueTask, fillTemplate, finishJob, israelNow, openBlock, parseCommand, parseUrgent, proactiveConfig, proactiveState,
   readMemory, recordUrgent, statusLines, takeMarkers, taskRan, tasksList, urgentAllowed, validateTask, weekActivity,
   weeklyDue, whenLabel, withAlerts,
@@ -786,6 +786,7 @@ async function askOwner(jid, text, { readOnly = false, open = false } = {}) {
 
 /** One turn in a chat's saved session; passes on a changed prompt.md. */
 async function askInSession(jid, text, { readOnly = false } = {}) {
+  describeSelf();
   const version = promptVersion();
   const promptChanged = promptIsStale(state, jid, version);
   if (promptChanged) log('prompt.md changed, passing it on to the open conversation');
@@ -1120,8 +1121,21 @@ let proactiveBusy = false;
 
 // Every minute: is the brief or a check due? Queued behind any message being
 // answered, so it never runs alongside a turn in the same session.
+/** Tells the agent what the bridge does on its own, from the settings it really runs with. */
+function describeSelf() {
+  const emails = readAccounts(ROOT).map((a) => a.email).filter(Boolean);
+  const def = String(process.env.GOOGLE_DEFAULT_ACCOUNT || '').trim().toLowerCase();
+  setPromptExtra(selfDescription(proactiveState(state), proactive, {
+    mail: gmailConfigured(ROOT),
+    drive: driveConfigured(ROOT),
+    defaultAccount: emails.includes(def) ? def : emails.length === 1 ? emails[0] : '',
+    otherAccounts: emails,
+  }));
+}
+
 function proactiveTick() {
   if (!liveSock || proactiveBusy || queue.full) return;
+  describeSelf();
   const p = proactiveState(state);
   // One at a time, in this order: the brief, the weekly summary, a scheduled task, a check.
   const brief = briefDue(p, proactive);
