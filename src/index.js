@@ -871,6 +871,21 @@ async function runWeekly(sock, { manual = false } = {}) {
   } finally {
     await sock.sendPresenceUpdate('paused', jid).catch(() => {});
   }
+  // His week in mail and Drive: read by the Google call only, sent straight to the chat.
+  const google = await googleWeek().catch((e) => {
+    log('google weekly failed:', e.message);
+    return `📧📁 לא הצלחתי לסכם את המייל והדרייב: ${e.message.slice(0, 200)}`;
+  });
+  if (google) for (const chunk of splitReply(google).chunks) await send(sock, jid, { text: chunk });
+}
+
+/** The weekly summary's mail and Drive part, or null when there is nothing (or no Google link). */
+async function googleWeek() {
+  if (!gmailConfigured(ROOT) && !driveConfigured(ROOT)) return null;
+  const answer = (await askGoogle(fillTemplate(readTemplate('google-weekly-prompt.md'), {
+    today: todayLabel(), memory: readMemory(ROOT),
+  }))).trim();
+  return answer && !/^אין[.!]?$/.test(answer) ? `📧📁 *השבוע שלך במייל ובדרייב:*\n${answer}` : null;
 }
 
 /** A check between briefs: trainees and calendar, then mail. Silent unless something is urgent. */
