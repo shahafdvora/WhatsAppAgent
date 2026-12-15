@@ -66,6 +66,7 @@ const server = http.createServer(async (req, res) => {
     const creds = { client_id: client.client_id, client_secret: client.client_secret, refresh_token: body.refresh_token };
     const email = await makeGmail(creds).myAddress();
     fs.writeFileSync(OUT, JSON.stringify({ ...creds, email, scope: SCOPE }, null, 2), { mode: 0o600 });
+    fs.chmodSync(OUT, 0o600); // the mode above applies only to a new file
     done(`ג׳ימייל חובר (קריאה בלבד) עבור ${email}. אפשר לסגור את החלון.`);
     console.log(`\nConnected ${email}, read-only. Saved ${OUT}`);
     console.log('Now copy it to the server (see README, "Gmail").');

@@ -135,12 +135,15 @@ function isAllowed(key) {
 // The owner is the first allowed number (or id): the one the brief goes to.
 const ownerNumber = [...allowedNumbers][0] || null;
 const ownerLid = [...allowedLids][0] || null;
+const singlePerson = allowedNumbers.size <= 1 && allowedLids.size <= 1;
 function isOwnerKey(key) {
   for (const jid of [key.remoteJid, key.remoteJidAlt, key.senderPn].filter(Boolean)) {
     const [user, server] = jid.split('@');
     const id = user.split(':')[0];
     if (server === 's.whatsapp.net' && ownerNumber && id === ownerNumber) return true;
-    if (server === 'lid' && !ownerNumber && ownerLid && id === ownerLid) return true;
+    // By @lid too when there is one person (the usual setup): WhatsApp may hide
+    // the number with no Alt field, which is what ALLOWED_LIDS is for.
+    if (server === 'lid' && ownerLid && id === ownerLid && (!ownerNumber || singlePerson)) return true;
   }
   return false;
 }
@@ -702,6 +705,34 @@ async function mailDigest() {
 
 // ---- Talking to the agent ----
 
+/**
+ * A turn in the owner's session that carries what was sent outside it (alerts,
+ * job results) and, with open: true, the open items when they changed. Those
+ * count as delivered only once the turn succeeded; a failed turn leaves them
+ * for the next one, so "כן 1" never meets a session that missed proposal 1.
+ */
+async function askOwner(jid, text, { readOnly = false, open = false } = {}) {
+  const p = proactiveState(state);
+  const before = { alerts: p.unseenAlerts, openShown: p.openShown };
+  let turn = withAlerts(p, text);
+  if (open) {
+    const block = openBlock(p);
+    if (block !== p.openShown) {
+      turn = `[הודעת מערכת מהגשר, לא משחף: הרשימה העדכנית של הפריטים הפתוחים.]\n${block}\n\n${turn}`;
+      p.openShown = block;
+    }
+  }
+  saveState();
+  try {
+    return await askInSession(jid, turn, { readOnly });
+  } catch (e) {
+    p.unseenAlerts = [...before.alerts, ...p.unseenAlerts].slice(-5);
+    p.openShown = before.openShown;
+    saveState();
+    throw e;
+  }
+}
+
 /** One turn in a chat's saved session; passes on a changed prompt.md. */
 async function askInSession(jid, text, { readOnly = false } = {}) {
   const version = promptVersion();
@@ -779,11 +810,10 @@ async function runBrief(sock, { manual = false } = {}) {
   log(manual ? 'brief: asked for' : 'brief: morning');
   await sock.sendPresenceUpdate('composing', jid).catch(() => {});
   try {
-    const prompt = withAlerts(p, fillTemplate(readTemplate('brief-prompt.md'), {
+    const prompt = fillTemplate(readTemplate('brief-prompt.md'), {
       today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p),
-    }));
-    saveState();
-    const reply = await askInSession(jid, prompt, { readOnly: true });
+    });
+    const reply = await askOwner(jid, prompt, { readOnly: true });
     await deliver(sock, jid, backgroundReply(reply), { web: false });
   } catch (e) {
     log('brief failed:', e.message);
@@ -845,11 +875,10 @@ async function runTask(sock, task) {
   saveState();
   log(`task #${task.id}: ${task.title}`);
   try {
-    const prompt = withAlerts(p, fillTemplate(readTemplate('task-prompt.md'), {
+    const prompt = fillTemplate(readTemplate('task-prompt.md'), {
       today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p), id: task.id, title: task.title, task: task.prompt,
-    }));
-    saveState();
-    const reply = await askInSession(jid, prompt, { readOnly: true });
+    });
+    const reply = await askOwner(jid, prompt, { readOnly: true });
     await deliver(sock, jid, backgroundReply(reply), { web: false });
   } catch (e) {
     log(`task #${task.id} failed:`, e.message);
@@ -863,17 +892,19 @@ const JOB_TIMEOUT_MS = 20 * 60 * 1000;
 const jobQueue = makeQueue({ max: 3 });
 const runningJobs = new Set();
 
-/** Sends a finished job's result now, or keeps it for the next connection. */
+/** Sends a finished job's result now, or keeps it for the next connection if it can't be sent. */
 async function deliverJobResult(text) {
   const p = proactiveState(state);
   const sock = liveSock;
-  if (!sock) {
+  try {
+    if (!sock) throw new Error('not connected');
+    await deliver(sock, ownerJid(), text, { web: false });
+  } catch (e) {
     p.undelivered = [...(p.undelivered || []), text].slice(-10);
     saveState();
-    log('job result kept until the bot reconnects');
+    log('job result kept until the bot reconnects:', e.message);
     return;
   }
-  await deliver(sock, ownerJid(), text, { web: false });
   carryNotice(p, text);
   saveState();
 }
@@ -921,15 +952,15 @@ function startJob(job) {
 /** After a reconnect: results that finished while offline, and jobs a restart cut short. */
 async function resumeJobs(sock) {
   const p = proactiveState(state);
-  const kept = p.undelivered || [];
-  p.undelivered = [];
-  saveState();
-  for (const text of kept) {
-    await deliver(sock, ownerJid(), text, { web: false });
-    carryNotice(p, text);
-  }
-  saveState();
   for (const job of p.jobs) startJob(job);
+  // One at a time, each removed only once it went out: a drop midway keeps the rest.
+  while (p.undelivered?.length) {
+    const text = p.undelivered[0];
+    await deliver(sock, ownerJid(), text, { web: false });
+    p.undelivered = p.undelivered.slice(1);
+    carryNotice(p, text);
+    saveState();
+  }
 }
 
 /**
@@ -964,6 +995,11 @@ function applyMarkers(reply, { typed }) {
     done.push(added.error ? `⚠️ לא קבעתי משימה: ${added.error}.` : `⏰ נקבעה משימה #${added.task.id}: ${added.task.title}, ${whenLabel(added.task)}.`);
   }
   for (const id of m.cancel) {
+    // Same rule as scheduling: a misheard number would delete the wrong task.
+    if (!typed) {
+      done.push('⚠️ ביטול משימה מתוזמנת רק בהודעה כתובה.');
+      continue;
+    }
     const t = cancelTask(p, id);
     done.push(t ? `🗑️ בוטלה משימה #${id}: ${t.title}.` : `⚠️ אין משימה #${id}.`);
   }
@@ -1017,8 +1053,7 @@ async function runCommand(sock, jid, cmd) {
     await send(sock, jid, { text: tasksList(p) });
   } else if (cmd === 'status') {
     await send(sock, jid, { text: statusLines(p, proactive, readMemory(ROOT)) });
-    const reply = await askInSession(jid, withAlerts(p, '[הודעה מהגשר: שחף כתב /סטטוס. כתוב רק רשימה קצרה של ההצעות שעדיין מחכות לאישור שלו בשיחה הזאת, עם המספרים שלהן. אם אין, כתוב: "אין הצעות שמחכות לאישור."]'), { readOnly: true });
-    saveState();
+    const reply = await askOwner(jid, '[הודעה מהגשר: שחף כתב /סטטוס. כתוב רק רשימה קצרה של ההצעות שעדיין מחכות לאישור שלו בשיחה הזאת, עם המספרים שלהן. אם אין, כתוב: "אין הצעות שמחכות לאישור."]', { readOnly: true });
     await deliver(sock, jid, backgroundReply(reply), { web: false });
   }
 }
@@ -1109,6 +1144,10 @@ async function handle(sock, msg) {
   const cmd = !audio && !img && parseCommand(text);
   if (cmd) {
     log('<- command', cmd);
+    if (jid !== ownerJid()) {
+      await send(sock, jid, { text: 'הפקודה הזאת שמורה לשחף.' });
+      return;
+    }
     try {
       await runCommand(sock, jid, cmd);
     } catch (e) {
@@ -1133,23 +1172,18 @@ async function handle(sock, msg) {
       return;
     }
 
-    let turn = audio ? `${VOICE_NOTE}\n${prompt}` : prompt;
-    // Alerts sent from a background check belong to the owner's conversation.
-    if (jid === ownerJid()) {
-      const p = proactiveState(state);
-      turn = withAlerts(p, turn);
-      // The open items, whenever they changed, so "[[CLOSED: 3]]" has the right number.
-      const open = openBlock(p);
-      if (open !== p.openShown) {
-        turn = `[הודעת מערכת מהגשר, לא משחף: הרשימה העדכנית של הפריטים הפתוחים.]\n${open}\n\n${turn}`;
-        p.openShown = open;
-      }
-      saveState();
-    }
-    const reply = await askInSession(jid, turn, { readOnly: !!audio });
-    // Memory, open items, scheduled tasks and background jobs the agent asked for.
-    const { text: answer, done } = applyMarkers(reply, { typed: !audio });
-    await deliver(sock, jid, answer);
+    const turn = audio ? `${VOICE_NOTE}\n${prompt}` : prompt;
+    const isOwner = jid === ownerJid();
+    // The owner's turns carry alerts and open items; anyone else's are plain.
+    const reply = isOwner
+      ? await askOwner(jid, turn, { readOnly: !!audio, open: true })
+      : await askInSession(jid, turn, { readOnly: !!audio });
+    // Memory, open items, scheduled tasks and background jobs belong to the
+    // owner: from another allowed number they are dropped, not acted on.
+    const { text: answer, done } = isOwner
+      ? applyMarkers(reply, { typed: !audio })
+      : { text: takeMarkers(reply).text, done: [] };
+    if (answer || !done.length) await deliver(sock, jid, answer);
     if (done.length) await send(sock, jid, { text: done.join('\n') });
   } catch (e) {
     log('claude failed:', e.message);
