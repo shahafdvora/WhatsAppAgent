@@ -3,61 +3,26 @@
 // or label mail, whatever a model asks for.
 //
 // Email is written by strangers. It is read only by a separate Claude call
-// that has these tools and nothing else (claude.js: askMail), and the answer
+// that has these tools and nothing else (claude.js: askGoogle), and the answer
 // goes straight to the chat, so mail text never sits in the session that can
 // change trainee data. Same rule as the groups and the web.
 
-import fs from 'node:fs';
-import path from 'node:path';
+import { GMAIL_SCOPE, hasScope, makeGoogleAuth, takeLookups } from './google.js';
 
-export const SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
-export const TOKEN_FILE = 'gmail-token.json';
+export const SCOPE = GMAIL_SCOPE;
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
-const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const MAX_BODY = 4000;
 const MAX_THREAD = 16000;
 
-export const tokenPath = (root) => process.env.GMAIL_TOKEN_FILE || path.join(root, TOKEN_FILE);
-
-/** Whether `npm run gmail-auth` was done and its file copied here. */
-export function gmailConfigured(root) {
-  try {
-    const t = JSON.parse(fs.readFileSync(tokenPath(root), 'utf8'));
-    return !!(t.client_id && t.client_secret && t.refresh_token);
-  } catch {
-    return false;
-  }
-}
+/** Whether `npm run google-auth` was done, with Gmail, and its file copied here. */
+export const gmailConfigured = (root) => hasScope(root, GMAIL_SCOPE);
 
 /** A Gmail client. fetchImpl is replaceable for tests. */
-export function makeGmail({ client_id, client_secret, refresh_token }, { fetchImpl = fetch, now = Date.now } = {}) {
-  let access = null;
-  let accessUntil = 0;
+export function makeGmail(creds, { fetchImpl = fetch, now = Date.now } = {}) {
+  const auth = makeGoogleAuth(creds, { fetchImpl, now });
   let me = null;
 
-  async function token() {
-    if (access && now() < accessUntil - 60_000) return access;
-    const res = await fetchImpl(TOKEN_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_id, client_secret, refresh_token, grant_type: 'refresh_token' }).toString(),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(body.error === 'invalid_grant'
-        ? 'החיבור לג׳ימייל פג או בוטל. צריך להריץ שוב npm run gmail-auth ולהעתיק את הקובץ לשרת.'
-        : `Gmail token: ${res.status} ${body.error || ''}`);
-    }
-    access = body.access_token;
-    accessUntil = now() + (body.expires_in || 3600) * 1000;
-    return access;
-  }
-
-  async function get(pathAndQuery) {
-    const res = await fetchImpl(`${API}${pathAndQuery}`, { headers: { authorization: `Bearer ${await token()}` } });
-    if (!res.ok) throw new Error(`Gmail ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
-    return res.json();
-  }
+  const get = (pathAndQuery) => auth.get(`${API}${pathAndQuery}`);
 
   async function myAddress() {
     me ||= (await get('/profile')).emailAddress?.toLowerCase() || '';
@@ -175,16 +140,5 @@ export function waitingOn(threads, mine, olderThanMs, now) {
   return out.sort((a, b) => b.waitingHours - a.waitingHours);
 }
 
-const MAX_MAIL_QUESTIONS = 2;
-
-/** Pulls [[MAIL: question]] out of a reply: questions the mail call answers. */
-export function takeMailQuestions(reply) {
-  const questions = [];
-  const text = String(reply ?? '')
-    .replace(/\[\[MAIL:\s*([\s\S]+?)\s*\]\]/g, (_, q) => {
-      questions.push(q.replace(/\s+/g, ' ').trim().slice(0, 500));
-      return '';
-    })
-    .trim();
-  return { text, questions: [...new Set(questions.filter(Boolean))].slice(0, MAX_MAIL_QUESTIONS) };
-}
+/** Pulls [[MAIL: question]] out of a reply: questions the Google call answers. */
+export const takeMailQuestions = (reply) => takeLookups(reply, 'MAIL');

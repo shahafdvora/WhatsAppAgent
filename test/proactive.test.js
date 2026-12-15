@@ -8,7 +8,7 @@ import {
   addJob, addOpen, addTask, appendMemory, backgroundReply, briefDue, cancelTask, checkDue, closeOpen, dueTask,
   fillTemplate, finishJob, israelNow, openBlock, parseCommand, parseUrgent, proactiveConfig, proactiveState,
   readMemory, recordUrgent, statusLines, takeMarkers, takeRemember, taskRan, tasksList, urgentAllowed, validateTask,
-  whenLabel, withAlerts,
+  weekActivity, weeklyDue, whenLabel, withAlerts,
 } from '../src/proactive.js';
 
 // 15/12/2026 in Israel is UTC+2.
@@ -234,4 +234,38 @@ test('an alert from mail counts toward the cap but is not carried into the sessi
   assert.equal(p.urgent.count, 1);
   assert.equal(withAlerts(p, 'שלום'), 'שלום');
   assert.equal(backgroundReply('x [[MAIL: q]]'), 'x');
+});
+
+test('the weekly summary: Friday from 08:00, up to 3 hours late, once, not when paused', () => {
+  const p = fresh();
+  const friday = '2026-12-18';
+  assert.equal(cfg.weeklyDay, 5);
+  assert.equal(weeklyDue(p, cfg, at('07:59', friday)), false);
+  assert.equal(weeklyDue(p, cfg, at('08:00', friday)), true);
+  assert.equal(weeklyDue(p, cfg, at('11:00', friday)), false);
+  assert.equal(weeklyDue(p, cfg, at('08:00', '2026-12-17')), false, 'Thursday');
+  p.lastWeeklyDate = friday;
+  assert.equal(weeklyDue(p, cfg, at('09:00', friday)), false);
+  const q = fresh();
+  q.paused = true;
+  assert.equal(weeklyDue(q, cfg, at('08:00', friday)), false);
+  assert.equal(proactiveConfig({ PROACTIVE_WEEKLY_DAY: '0', PROACTIVE_WEEKLY_AT: '19:00' }).weeklyAt, '19:00');
+  assert.equal(parseCommand('/שבועי'), 'weekly');
+});
+
+test('the week as the bot saw it: closed items and decisions of the last 7 days only', () => {
+  const p = fresh();
+  addOpen(p, 'ישן', at('10:00', '2026-12-01'));
+  addOpen(p, 'חדש', at('10:00', '2026-12-14'));
+  addOpen(p, 'עדיין פתוח', at('10:00', '2026-12-14'));
+  closeOpen(p, 1, at('10:00', '2026-12-05'));
+  closeOpen(p, 2, at('10:00', '2026-12-16'));
+  recordUrgent(p, 'k', 't', at('10:00', '2026-12-16'));
+  const memory = '- 2026-12-01: ישנה\n- 2026-12-15: פחות התראות תזונה';
+  const week = weekActivity(p, memory, at('08:00', '2026-12-18'));
+  assert.match(week, /#2 חדש \(נסגר 2026-12-16\)/);
+  assert.doesNotMatch(week, /#1 ישן/);
+  assert.match(week, /פחות התראות תזונה/);
+  assert.doesNotMatch(week, /ישנה/);
+  assert.match(week, /התראות דחופות שנשלחו השבוע: 1\. פריטים פתוחים: 1\./);
 });

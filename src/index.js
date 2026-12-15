@@ -19,9 +19,10 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
 import {
-  answerFromGroup, answerFromWeb, ask, askMail, checkInBackground, planGroupSearch, promptIsStale, promptVersion,
+  answerFromGroup, answerFromWeb, ask, askGoogle, checkInBackground, planGroupSearch, promptIsStale, promptVersion,
   unansweredInGroup,
 } from './claude.js';
+import { driveConfigured, takeDriveQuestions } from './drive.js';
 import { gmailConfigured, takeMailQuestions } from './gmail.js';
 import {
   deleteGroupMessage,
@@ -48,8 +49,8 @@ import { fullNotice, makeQueue, waitNotice } from './queue.js';
 import {
   addJob, addOpen, addTask, appendMemory, backgroundReply, briefDue, cancelTask, carryNotice, checkDue, closeOpen,
   dueTask, fillTemplate, finishJob, israelNow, openBlock, parseCommand, parseUrgent, proactiveConfig, proactiveState,
-  readMemory, recordUrgent, statusLines, takeMarkers, taskRan, tasksList, urgentAllowed, validateTask, whenLabel,
-  withAlerts,
+  readMemory, recordUrgent, statusLines, takeMarkers, taskRan, tasksList, urgentAllowed, validateTask, weekActivity,
+  weeklyDue, whenLabel, withAlerts,
 } from './proactive.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -672,32 +673,38 @@ async function lookUp(sock, jid, question) {
   }
 }
 
-// ---- Mail ----
-// Read by askMail only: Gmail tools and nothing else, straight to the chat.
+// ---- Mail and Drive ----
+// Read by askGoogle only: the read-only Google tools and nothing else, and the
+// answer goes straight to the chat. Only the owner's chat may ask: it is his
+// mail and his files.
 
-const MAIL_NOT_CONNECTED = '📧 הג׳ימייל עוד לא מחובר לבוט. ההוראות ב-README, בחלק "Gmail".';
+const GOOGLE_KINDS = {
+  mail: { icon: '📧', from: 'מהמייל', name: 'הג׳ימייל', configured: gmailConfigured },
+  drive: { icon: '📁', from: 'מהדרייב', name: 'הגוגל דרייב', configured: driveConfigured },
+};
 
-async function mailLookUp(sock, jid, question) {
-  if (!gmailConfigured(ROOT)) {
-    await send(sock, jid, { text: MAIL_NOT_CONNECTED });
+async function googleLookUp(sock, jid, question, kind) {
+  const k = GOOGLE_KINDS[kind];
+  if (!k.configured(ROOT)) {
+    await send(sock, jid, { text: `${k.icon} ${k.name} עוד לא מחובר לבוט. ההוראות ב-README, בחלק "Google".` });
     return;
   }
-  log('mail:', question.slice(0, 80));
+  log(`${kind}:`, question.slice(0, 80));
   try {
-    const { chunks } = splitReply(await askMail(question)); // text only
+    const { chunks } = splitReply(await askGoogle(question)); // text only
     if (!chunks.length) throw new Error('empty answer');
-    chunks[0] = `📧 *מהמייל:*\n${chunks[0]}`;
+    chunks[0] = `${k.icon} *${k.from}:*\n${chunks[0]}`;
     for (const chunk of chunks) await send(sock, jid, { text: chunk });
   } catch (e) {
-    log('mail lookup failed:', e.message);
-    await send(sock, jid, { text: `📧 הבדיקה במייל נכשלה: ${e.message.slice(0, 200)}` });
+    log(`${kind} lookup failed:`, e.message);
+    await send(sock, jid, { text: `${k.icon} הבדיקה ב${k.name} נכשלה: ${e.message.slice(0, 200)}` });
   }
 }
 
 /** The brief's mail part, or null when there is nothing (or no Gmail). */
 async function mailDigest() {
   if (!gmailConfigured(ROOT)) return null;
-  const answer = (await askMail(fillTemplate(readTemplate('mail-brief-prompt.md'), {
+  const answer = (await askGoogle(fillTemplate(readTemplate('mail-brief-prompt.md'), {
     today: todayLabel(), memory: readMemory(ROOT),
   }))).trim();
   return answer && !/^אין[.!]?$/.test(answer) ? `📧 *מייל שמחכה לך:*\n${answer}` : null;
@@ -745,10 +752,16 @@ async function askInSession(jid, text, { readOnly = false } = {}) {
   return reply;
 }
 
-/** Sends a reply: text in chunks, then the charts and reports it names, then web lookups. */
-async function deliver(sock, jid, reply, { web = true } = {}) {
+/**
+ * Sends a reply: text in chunks, then the charts and reports it names, then
+ * lookups. Web lookups with web; mail and Drive ones only with google, which
+ * only the owner's own turns get.
+ */
+async function deliver(sock, jid, reply, { web = true, google = false } = {}) {
   const mail = takeMailQuestions(reply || '(אין תשובה)');
-  const found = takeWebQuestions(mail.text || (mail.questions.length ? '' : '(אין תשובה)'));
+  const drive = takeDriveQuestions(mail.text);
+  const asked = mail.questions.length || drive.questions.length;
+  const found = takeWebQuestions(drive.text || (asked ? '' : '(אין תשובה)'));
   const { chunks, images, files } = splitReply(found.text);
   for (const chunk of chunks) await send(sock, jid, { text: chunk });
   for (const p of images) {
@@ -768,7 +781,12 @@ async function deliver(sock, jid, reply, { web = true } = {}) {
   }
   log('->', (chunks[0] || '').slice(0, 80));
   if (web) for (const q of found.questions) await lookUp(sock, jid, q);
-  if (web) for (const q of mail.questions) await mailLookUp(sock, jid, q);
+  if (google) {
+    for (const q of mail.questions) await googleLookUp(sock, jid, q, 'mail');
+    for (const q of drive.questions) await googleLookUp(sock, jid, q, 'drive');
+  } else if (asked) {
+    log('mail/drive lookup ignored: not the owner\'s turn');
+  }
 }
 
 // ---- Proactive: morning brief and urgent alerts (see proactive.js) ----
@@ -830,6 +848,31 @@ async function runBrief(sock, { manual = false } = {}) {
   if (mail) for (const chunk of splitReply(mail).chunks) await send(sock, jid, { text: chunk });
 }
 
+/** The weekly summary with lessons learned, like the brief: read-only, in the owner's conversation. */
+async function runWeekly(sock, { manual = false } = {}) {
+  const p = proactiveState(state);
+  const jid = ownerJid();
+  if (!manual) {
+    p.lastWeeklyDate = israelNow().date; // marked first, like the brief
+    saveState();
+  }
+  log(manual ? 'weekly: asked for' : 'weekly: scheduled');
+  await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  try {
+    const memory = readMemory(ROOT);
+    const prompt = fillTemplate(readTemplate('weekly-prompt.md'), {
+      today: todayLabel(), memory, open: openBlock(p), week: weekActivity(p, memory),
+    });
+    const reply = await askOwner(jid, prompt, { readOnly: true });
+    await deliver(sock, jid, backgroundReply(reply), { web: false });
+  } catch (e) {
+    log('weekly failed:', e.message);
+    await send(sock, jid, { text: `לא הצלחתי להכין את הסיכום השבועי: ${e.message.slice(0, 200)}` });
+  } finally {
+    await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+  }
+}
+
 /** A check between briefs: trainees and calendar, then mail. Silent unless something is urgent. */
 async function runUrgentCheck(sock) {
   const p = proactiveState(state);
@@ -837,7 +880,7 @@ async function runUrgentCheck(sock) {
   saveState();
   const vars = { today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p) };
   const sources = [['trainees', () => checkInBackground(fillTemplate(readTemplate('urgent-prompt.md'), vars))]];
-  if (gmailConfigured(ROOT)) sources.push(['mail', () => askMail(fillTemplate(readTemplate('mail-urgent-prompt.md'), vars))]);
+  if (gmailConfigured(ROOT)) sources.push(['mail', () => askGoogle(fillTemplate(readTemplate('mail-urgent-prompt.md'), vars))]);
   for (const [name, run] of sources) {
     try {
       await sendIfUrgent(sock, name, parseUrgent(await run()));
@@ -1021,14 +1064,18 @@ let proactiveBusy = false;
 function proactiveTick() {
   if (!liveSock || proactiveBusy || queue.full) return;
   const p = proactiveState(state);
-  const task = briefDue(p, proactive) ? null : dueTask(p, proactive);
-  const due = briefDue(p, proactive) ? 'brief' : task ? 'task' : checkDue(p, proactive) ? 'check' : null;
+  // One at a time, in this order: the brief, the weekly summary, a scheduled task, a check.
+  const brief = briefDue(p, proactive);
+  const weekly = !brief && weeklyDue(p, proactive);
+  const task = brief || weekly ? null : dueTask(p, proactive);
+  const due = brief ? 'brief' : weekly ? 'weekly' : task ? 'task' : checkDue(p, proactive) ? 'check' : null;
   if (!due) return;
   const sock = liveSock;
   proactiveBusy = true;
   queue.add(async () => {
     try {
       if (due === 'brief') await runBrief(sock);
+      else if (due === 'weekly') await runWeekly(sock);
       else if (due === 'task') await runTask(sock, task);
       else await runUrgentCheck(sock);
     } catch (e) {
@@ -1039,7 +1086,7 @@ function proactiveTick() {
   });
 }
 
-/** /השהה, /המשך, /תדריך, /סטטוס. */
+/** /השהה, /המשך, /תדריך, /שבועי, /סטטוס, /משימות. */
 async function runCommand(sock, jid, cmd) {
   const p = proactiveState(state);
   if (cmd === 'pause' || cmd === 'resume') {
@@ -1049,6 +1096,8 @@ async function runCommand(sock, jid, cmd) {
     await send(sock, jid, { text: p.paused ? '⏸️ השהיתי את בדיקות הרקע והתדריך. /המשך כדי לחדש.' : '▶️ בדיקות הרקע והתדריך חזרו לפעול.' });
   } else if (cmd === 'brief') {
     await runBrief(sock, { manual: true });
+  } else if (cmd === 'weekly') {
+    await runWeekly(sock, { manual: true });
   } else if (cmd === 'tasks') {
     await send(sock, jid, { text: tasksList(p) });
   } else if (cmd === 'status') {
@@ -1183,7 +1232,7 @@ async function handle(sock, msg) {
     const { text: answer, done } = isOwner
       ? applyMarkers(reply, { typed: !audio })
       : { text: takeMarkers(reply).text, done: [] };
-    if (answer || !done.length) await deliver(sock, jid, answer);
+    if (answer || !done.length) await deliver(sock, jid, answer, { google: isOwner });
     if (done.length) await send(sock, jid, { text: done.join('\n') });
   } catch (e) {
     log('claude failed:', e.message);
@@ -1394,7 +1443,8 @@ setInterval(() => {
 
 if (proactive.enabled) {
   setInterval(proactiveTick, 60 * 1000);
-  log(`proactive: brief at ${proactive.briefAt}, urgent checks every ${proactive.checkEveryHours}h (max ${proactive.maxUrgentPerDay}/day)`);
+  log(`proactive: brief at ${proactive.briefAt}, weekly on day ${proactive.weeklyDay} at ${proactive.weeklyAt}, `
+    + `urgent checks every ${proactive.checkEveryHours}h (max ${proactive.maxUrgentPerDay}/day)`);
 }
 
 start();

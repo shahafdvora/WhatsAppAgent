@@ -1,9 +1,10 @@
-// One-time Gmail link, run on the PC (it opens a browser):
+// One-time Google link, run on the PC (it opens a browser):
 //
-//   npm run gmail-auth -- <path to the client_secret_….json downloaded from Google Cloud>
+//   npm run google-auth -- <path to the client_secret_….json downloaded from Google Cloud>
 //
-// Asks Google for read-only access to שחף's mail and writes gmail-token.json
-// next to the bot. That file is a credential: it never goes to GitHub and
+// Asks Google for read-only access to שחף's Gmail and Drive, and writes
+// google-token.json next to the bot. If he unticks one of the two on Google's
+// screen, the bot gets only the other. That file is a credential: it never goes to GitHub and
 // `npm run deploy` does not send it. Copy it to the server by hand (see README).
 
 import { spawn } from 'node:child_process';
@@ -13,7 +14,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { makeGmail, SCOPE, TOKEN_FILE } from '../src/gmail.js';
+import { makeGmail } from '../src/gmail.js';
+import { DRIVE_SCOPE, GMAIL_SCOPE, makeGoogleAuth, SCOPES, TOKEN_FILE } from '../src/google.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, TOKEN_FILE);
@@ -24,7 +26,7 @@ function fail(text) {
 }
 
 const secretFile = process.argv[2];
-if (!secretFile) fail('Usage: npm run gmail-auth -- <client_secret_….json>');
+if (!secretFile) fail('Usage: npm run google-auth -- <client_secret_….json>');
 let client;
 try {
   const json = JSON.parse(fs.readFileSync(secretFile, 'utf8'));
@@ -62,14 +64,20 @@ const server = http.createServer(async (req, res) => {
     });
     const body = await r.json();
     if (!r.ok || !body.refresh_token) throw new Error(body.error_description || body.error || 'no refresh_token');
-    if (!String(body.scope || '').split(' ').includes(SCOPE)) throw new Error(`unexpected scope: ${body.scope}`);
+    // Keep only the read-only scopes asked for; refuse a link with neither.
+    const granted = SCOPES.filter((sc) => String(body.scope || '').split(' ').includes(sc));
+    if (!granted.length) throw new Error(`neither Gmail nor Drive was granted: ${body.scope}`);
     const creds = { client_id: client.client_id, client_secret: client.client_secret, refresh_token: body.refresh_token };
-    const email = await makeGmail(creds).myAddress();
-    fs.writeFileSync(OUT, JSON.stringify({ ...creds, email, scope: SCOPE }, null, 2), { mode: 0o600 });
+    const email = granted.includes(GMAIL_SCOPE)
+      ? await makeGmail(creds).myAddress()
+      : (await makeGoogleAuth(creds).get('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).user?.emailAddress || '';
+    fs.writeFileSync(OUT, JSON.stringify({ ...creds, email, scope: granted.join(' ') }, null, 2), { mode: 0o600 });
     fs.chmodSync(OUT, 0o600); // the mode above applies only to a new file
-    done(`ג׳ימייל חובר (קריאה בלבד) עבור ${email}. אפשר לסגור את החלון.`);
+    const what = [granted.includes(GMAIL_SCOPE) && 'ג׳ימייל', granted.includes(DRIVE_SCOPE) && 'דרייב'].filter(Boolean).join(' ו');
+    done(`${what} חוברו (קריאה בלבד) עבור ${email}. אפשר לסגור את החלון.`);
     console.log(`\nConnected ${email}, read-only. Saved ${OUT}`);
-    console.log('Now copy it to the server (see README, "Gmail").');
+    console.log(`Granted: ${granted.map((sc) => sc.split('/').pop()).join(', ')}`);
+    console.log('Now copy it to the server (see README, "Google").');
     server.close();
   } catch (e) {
     done('החיבור נכשל. הפרטים בחלון הפקודה.');
@@ -81,7 +89,7 @@ let redirect;
 server.listen(0, '127.0.0.1', () => {
   redirect = `http://127.0.0.1:${server.address().port}`;
   const url = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
-    client_id: client.client_id, redirect_uri: redirect, response_type: 'code', scope: SCOPE,
+    client_id: client.client_id, redirect_uri: redirect, response_type: 'code', scope: SCOPES.join(' '),
     access_type: 'offline', prompt: 'consent', state, code_challenge: challenge, code_challenge_method: 'S256',
   })}`;
   console.log(`Opening the browser. If it does not open, paste this:\n\n${url}\n`);

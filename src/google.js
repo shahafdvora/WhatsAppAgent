@@ -1,0 +1,85 @@
+// One Google link for the bot: read-only Gmail and read-only Drive, from one
+// `npm run google-auth` on the PC. The token file is a credential: git and the
+// deploy never send it (see .gitignore and deploy/oracle/update.mjs).
+//
+// Both read-only scopes, and nothing else, are ever asked for: the bot cannot
+// send, delete, move or share anything in שחף's Google account.
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+export const SCOPES = [GMAIL_SCOPE, DRIVE_SCOPE];
+export const TOKEN_FILE = 'google-token.json';
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+
+export const tokenPath = (root) => process.env.GOOGLE_TOKEN_FILE || path.join(root, TOKEN_FILE);
+
+/** The saved link, or null. */
+export function readCreds(root) {
+  try {
+    const t = JSON.parse(fs.readFileSync(tokenPath(root), 'utf8'));
+    return t.client_id && t.client_secret && t.refresh_token ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the link exists and was granted this scope. A link made before a
+ * scope was added to SCOPES lacks it until google-auth is run again.
+ */
+export function hasScope(root, scope) {
+  const t = readCreds(root);
+  if (!t) return false;
+  const granted = String(t.scope || '').split(/\s+/);
+  return granted.includes(scope);
+}
+
+/** Access tokens from the saved refresh token, renewed a minute before they expire. */
+export function makeGoogleAuth({ client_id, client_secret, refresh_token }, { fetchImpl = fetch, now = Date.now } = {}) {
+  let access = null;
+  let accessUntil = 0;
+
+  async function token() {
+    if (access && now() < accessUntil - 60_000) return access;
+    const res = await fetchImpl(TOKEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id, client_secret, refresh_token, grant_type: 'refresh_token' }).toString(),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error === 'invalid_grant'
+        ? 'החיבור לחשבון גוגל פג או בוטל. צריך להריץ שוב npm run google-auth ולהעתיק את הקובץ לשרת.'
+        : `Google token: ${res.status} ${body.error || ''}`);
+    }
+    access = body.access_token;
+    accessUntil = now() + (body.expires_in || 3600) * 1000;
+    return access;
+  }
+
+  /** GET an API URL as JSON, or as text with { text: true }. */
+  async function get(url, { text = false } = {}) {
+    const res = await fetchImpl(url, { headers: { authorization: `Bearer ${await token()}` } });
+    if (!res.ok) throw new Error(`Google ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+    return text ? res.text() : res.json();
+  }
+
+  return { token, get };
+}
+
+const MAX_LOOKUPS = 2;
+
+/** Pulls [[KIND: question]] out of a reply (KIND is MAIL or DRIVE), at most two. */
+export function takeLookups(reply, kind) {
+  const questions = [];
+  const text = String(reply ?? '')
+    .replace(new RegExp(`\\[\\[${kind}:\\s*([\\s\\S]+?)\\s*\\]\\]`, 'g'), (_, q) => {
+      questions.push(q.replace(/\s+/g, ' ').trim().slice(0, 500));
+      return '';
+    })
+    .trim();
+  return { text, questions: [...new Set(questions.filter(Boolean))].slice(0, MAX_LOOKUPS) };
+}

@@ -17,7 +17,7 @@ const GROUP_SEARCH_PROMPT_FILE = path.join(ROOT, 'group-search-prompt.md');
 const GROUP_PROMPT_FILE = path.join(ROOT, 'group-prompt.md');
 const WEB_PROMPT_FILE = path.join(ROOT, 'web-prompt.md');
 const GROUP_UNANSWERED_PROMPT_FILE = path.join(ROOT, 'group-unanswered-prompt.md');
-const MAIL_PROMPT_FILE = path.join(ROOT, 'mail-prompt.md');
+const GOOGLE_PROMPT_FILE = path.join(ROOT, 'google-prompt.md');
 const TURN_TIMEOUT_MS = 6 * 60 * 1000;
 
 // Tools that change nothing. A voice message gets only these: a misheard name or
@@ -228,24 +228,25 @@ export function unansweredInGroup(prompt) {
 }
 
 /**
- * The only call that reads mail: the read-only Gmail tools and nothing else,
- * no session, and the answer goes straight to the chat. Mail is written by
- * strangers, so it never reaches the session with the fit-agent tools.
+ * The only call that reads mail and Drive: the read-only Google tools and
+ * nothing else, no session, and the answer goes straight to the chat. Mail and
+ * shared files are written by others, so they never reach the session with the
+ * fit-agent tools.
  */
-export const MAIL_ARGS = [
+export const GOOGLE_ARGS = [
   '--mcp-config', JSON.stringify({
-    mcpServers: { gmail: { command: process.execPath, args: [path.join(ROOT, 'src', 'gmail-mcp.js')] } },
+    mcpServers: { google: { command: process.execPath, args: [path.join(ROOT, 'src', 'google-mcp.js')] } },
   }),
   '--strict-mcp-config',
   '--tools', '',
-  '--allowedTools', 'mcp__gmail',
+  '--allowedTools', 'mcp__google',
   '--no-session-persistence',
-  '--model', process.env.MAIL_MODEL || 'sonnet',
-  '--system-prompt-file', MAIL_PROMPT_FILE,
+  '--model', process.env.GOOGLE_MODEL || 'sonnet',
+  '--system-prompt-file', GOOGLE_PROMPT_FILE,
 ];
 
-export async function askMail(text) {
-  const res = await runOnce(text, MAIL_ARGS);
+export async function askGoogle(text) {
+  const res = await runOnce(text, GOOGLE_ARGS);
   if (res.is_error) throw new Error(res.result || res.subtype || 'claude error');
   return (res.result || '').trim();
 }

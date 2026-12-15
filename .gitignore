@@ -22,6 +22,6 @@ bot.lock
 incident.json
 # העדפות והחלטות של שחף לתדריך הבוקר. נשאר רק על המכונה.
 proactive-memory.md
-# גישת קריאה לג׳ימייל של שחף. מפתח, לעולם לא לגיטהאב.
-gmail-token.json
+# גישת קריאה לג׳ימייל ולדרייב של שחף. מפתח, לעולם לא לגיטהאב.
+google-token.json
 client_secret*.json

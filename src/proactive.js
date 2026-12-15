@@ -35,6 +35,9 @@ export function proactiveConfig(env = process.env) {
     checkFrom: time(env.PROACTIVE_CHECK_FROM, '09:00'),
     checkTo: time(env.PROACTIVE_CHECK_TO, '22:00'),
     maxUrgentPerDay: num(env.PROACTIVE_MAX_URGENT, 5),
+    // The weekly summary with lessons learned: Friday (5) morning by default.
+    weeklyDay: Math.min(6, Math.floor(num(env.PROACTIVE_WEEKLY_DAY, 5))),
+    weeklyAt: time(env.PROACTIVE_WEEKLY_AT, '08:00'),
   };
 }
 
@@ -59,6 +62,7 @@ export function proactiveState(state) {
   const p = state.proactive;
   p.paused ??= false;
   p.lastBriefDate ??= null;
+  p.lastWeeklyDate ??= null;
   p.lastCheckAt ??= 0;
   p.urgent ??= { date: null, count: 0 };
   p.alertKeys ??= [];
@@ -134,10 +138,40 @@ export function withAlerts(p, text) {
   return `[הודעת מערכת מהגשר, לא משחף: מאז ההודעה הקודמת נשלחו לו ההודעות האלה מבדיקות ומשימות ברקע.]\n${alerts}\n\n${text}`;
 }
 
-/** /השהה, /המשך, /תדריך, /סטטוס, /משימות, or null. */
+/** /השהה, /המשך, /תדריך, /שבועי, /סטטוס, /משימות, or null. */
 export function parseCommand(text) {
-  const m = String(text || '').trim().match(/^\/(השהה|המשך|תדריך|סטטוס|משימות)[\s.!]*$/);
-  return m ? { השהה: 'pause', המשך: 'resume', תדריך: 'brief', סטטוס: 'status', משימות: 'tasks' }[m[1]] : null;
+  const m = String(text || '').trim().match(/^\/(השהה|המשך|תדריך|שבועי|סטטוס|משימות)[\s.!]*$/);
+  return m
+    ? { השהה: 'pause', המשך: 'resume', תדריך: 'brief', שבועי: 'weekly', סטטוס: 'status', משימות: 'tasks' }[m[1]]
+    : null;
+}
+
+// ---- Weekly summary ----
+
+/** Whether the weekly summary should go out now: its day, from its time, up to 3 hours late, once. */
+export function weeklyDue(p, cfg, now = Date.now()) {
+  if (!cfg.enabled || p.paused) return false;
+  const { date, minutes } = israelNow(now);
+  if (p.lastWeeklyDate === date || weekday(date) !== cfg.weeklyDay) return false;
+  const at = toMinutes(cfg.weeklyAt);
+  return minutes >= at && minutes < at + TASK_LATE_MIN;
+}
+
+/**
+ * What the bot itself saw this week, for the summary: items closed, items
+ * still open, decisions and preferences שחף gave, and how many alerts went out.
+ * The agent adds the trainees and the calendar from its own tools.
+ */
+export function weekActivity(p, memory, now = Date.now()) {
+  const since = israelNow(now - 7 * DAY).date;
+  const closed = p.closed.filter((o) => o.closed >= since).map((o) => `• #${o.id} ${o.text} (נסגר ${o.closed})`);
+  const notes = memory.split('\n').filter((l) => (l.match(/^- (\d{4}-\d{2}-\d{2}):/)?.[1] || '') >= since);
+  const alerts = p.alertKeys.filter((a) => now - a.at < 7 * DAY).length;
+  return [
+    `<נסגרו_השבוע>\n${closed.join('\n') || '(אין)'}\n</נסגרו_השבוע>`,
+    `<החלטות_והעדפות_השבוע>\n${notes.join('\n') || '(אין)'}\n</החלטות_והעדפות_השבוע>`,
+    `התראות דחופות שנשלחו השבוע: ${alerts}. פריטים פתוחים: ${p.open.length}. משימות מתוזמנות: ${p.tasks.length}.`,
+  ].join('\n');
 }
 
 // ---- Memory ----
@@ -207,10 +241,10 @@ export function takeRemember(reply) {
 
 /**
  * What a background turn may send: no bridge markers (memory, tasks and jobs
- * come only from a turn שחף started) and no web or mail lookups (nobody asked).
+ * come only from a turn שחף started) and no web, mail or Drive lookups (nobody asked).
  */
 export function backgroundReply(reply) {
-  return takeMarkers(reply).text.replace(/\[\[(WEB|MAIL):\s*[\s\S]+?\]\]/g, '').trim();
+  return takeMarkers(reply).text.replace(/\[\[(WEB|MAIL|DRIVE):\s*[\s\S]+?\]\]/g, '').trim();
 }
 
 // ---- Open items: what is still open, and what was closed ----
@@ -380,6 +414,7 @@ export function statusLines(p, cfg, memory, now = Date.now()) {
   const lines = [
     p.paused ? '⏸️ *בדיקות הרקע מושהות.* /המשך כדי לחדש.' : '▶️ *בדיקות הרקע פעילות.*',
     `תדריך בוקר: כל יום ב-${cfg.briefAt}${p.lastBriefDate === date ? ' (היום כבר נשלח)' : ''}.`,
+    `סיכום שבועי עם לקחים: כל יום ${DAY_NAMES[cfg.weeklyDay]} ב-${cfg.weeklyAt}.`,
     cfg.checkEveryHours && cfg.maxUrgentPerDay
       ? `בדיקה דחופה: כל ${cfg.checkEveryHours} שעות בין ${cfg.checkFrom} ל-${cfg.checkTo}. נשלחו היום ${urgentToday(p, now)} מתוך ${cfg.maxUrgentPerDay}.`
       : 'בדיקות דחופות: כבויות.',
