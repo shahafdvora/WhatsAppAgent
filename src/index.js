@@ -1121,13 +1121,44 @@ let proactiveBusy = false;
 
 // Every minute: is the brief or a check due? Queued behind any message being
 // answered, so it never runs alongside a turn in the same session.
-/** Tells the agent what the bridge does on its own, from the settings it really runs with. */
+/** The tool servers in mcp.json, by name. */
+function mcpServerNames() {
+  try {
+    return Object.keys(JSON.parse(fs.readFileSync(path.join(ROOT, 'mcp.json'), 'utf8')).mcpServers || {});
+  } catch {
+    return [];
+  }
+}
+
+/** The skills in .claude/skills, each with the start of its description. */
+function skillList() {
+  const dir = path.join(ROOT, '.claude', 'skills');
+  try {
+    return fs.readdirSync(dir).sort().map((name) => {
+      let about = '';
+      try {
+        const m = fs.readFileSync(path.join(dir, name, 'SKILL.md'), 'utf8').match(/^description:\s*(.+)$/m);
+        about = m ? m[1].trim().split(/[.:]/)[0].slice(0, 80) : '';
+      } catch {
+        // a folder without SKILL.md is listed by name
+      }
+      return { name, about };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Tells the agent what it can do and what the bridge does on its own, from what really runs. */
 function describeSelf() {
   const emails = readAccounts(ROOT).map((a) => a.email).filter(Boolean);
   const def = String(process.env.GOOGLE_DEFAULT_ACCOUNT || '').trim().toLowerCase();
   setPromptExtra(selfDescription(proactiveState(state), proactive, {
     mail: gmailConfigured(ROOT),
     drive: driveConfigured(ROOT),
+    editing: editingConfigured(ROOT),
+    servers: mcpServerNames(),
+    skills: skillList(),
     defaultAccount: emails.includes(def) ? def : emails.length === 1 ? emails[0] : '',
     otherAccounts: emails,
   }));

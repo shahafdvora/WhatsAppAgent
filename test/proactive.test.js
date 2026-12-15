@@ -288,3 +288,17 @@ test('the agent is told the real schedule, so "when is the brief?" has an answer
   assert.match(selfDescription(p, proactiveConfig({ PROACTIVE: 'off' })), /כבוי/);
   assert.doesNotMatch(selfDescription(proactiveState({}), cfg), /מייל/, 'no Google link: no mail promised');
 });
+
+test('the agent is told everything it can do, from what is really connected', () => {
+  const cfg = proactiveConfig({});
+  const text = selfDescription(proactiveState({}), cfg, {
+    mail: true, drive: true, editing: true, defaultAccount: 'me@x.com', otherAccounts: ['biz@x.com', 'me@x.com'],
+    servers: ['shahaf-fit-agent', 'mentally-coach'], skills: [{ name: 'add-food-product', about: 'הוספת מוצר' }],
+  });
+  for (const part of [/כל מה שאתה יודע לעשות/, /יומן Google/, /mentally-coach/, /הודעות קוליות/, /חיפוש ברשת/,
+    /מייל: קריאה בלבד.*me@x\.com; biz@x\.com רק כששחף מבקש/, /כן ע<מספר>/, /add-food-product \(הוספת מוצר\)/,
+    /אל תענה "אני לא יודע"/, /תדריך בוקר: כל יום ב-07:30/]) assert.match(text, part);
+  const bare = selfDescription(proactiveState({}), cfg, { servers: [] });
+  assert.doesNotMatch(bare, /יומן Google|מייל:|דרייב:|סקילים/, 'nothing promised that is not connected');
+  assert.match(selfDescription(proactiveState({}), proactiveConfig({ PROACTIVE: 'off' }), { servers: ['mentally-coach'] }), /כל מה שאתה יודע[\s\S]*כבוי/);
+});

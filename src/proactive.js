@@ -437,12 +437,17 @@ export function statusLines(p, cfg, memory, now = Date.now()) {
  * the pause or the task list changes: each change reaches the open
  * conversation once, like any change to prompt.md.
  */
-export function selfDescription(p, cfg, { mail = false, drive = false, defaultAccount = '', otherAccounts = [] } = {}) {
+export function selfDescription(p, cfg, {
+  mail = false, drive = false, editing = false, defaultAccount = '', otherAccounts = [], servers = [], skills = [],
+} = {}) {
+  const abilities = capabilities({ mail, drive, editing, defaultAccount, otherAccounts, servers, skills });
   if (!cfg.enabled) {
-    return '## מה הגשר עושה בעצמו\nהסוכן היוזם כבוי בהגדרות (PROACTIVE=off): אין תדריך, אין בדיקות ואין סיכום שבועי.';
+    return `${abilities}\n\n## מה הגשר עושה בעצמו\nהסוכן היוזם כבוי בהגדרות (PROACTIVE=off): אין תדריך, אין בדיקות ואין סיכום שבועי.`;
   }
   const google = mail || drive;
   const lines = [
+    abilities,
+    '',
     '## מה הגשר עושה בעצמו, כפי שהוא מוגדר עכשיו',
     'הגשר כותב את זה מההגדרות האמיתיות שלו ומעדכן כשמשהו משתנה. כששחף שואל מתי או מה, ענה מכאן.',
     p.paused ? '• מצב: *מושהה*. שום דבר מהרשימה לא נשלח עד ששחף כותב /המשך.' : '• מצב: פעיל.',
@@ -465,5 +470,48 @@ export function selfDescription(p, cfg, { mail = false, drive = false, defaultAc
       (others.length ? `. ${others.join(', ')} רק כששחף מבקש אותו בשם.` : '.'));
   }
   lines.push('• השעות והימים נקבעים בהגדרות של הגשר, לא בשיחה. /סטטוס מראה את המצב, /תדריך ו-/שבועי מריצים עכשיו, /השהה ו-/המשך עוצרים ומחזירים.');
+  return lines.join('\n');
+}
+
+/**
+ * Everything the agent can do, from what is really connected: one list, so a
+ * question like "what can you do?" is answered in full, not from whatever the
+ * last few messages happened to touch. How to use each one is in prompt.md.
+ */
+export function capabilities({ mail, drive, editing, defaultAccount, otherAccounts = [], servers = [], skills = [] }) {
+  const has = (name) => servers.includes(name);
+  const others = otherAccounts.filter((a) => a && a !== defaultAccount);
+  const account = defaultAccount ? ` (${defaultAccount}${others.length ? `; ${others.join(', ')} רק כששחף מבקש בשם` : ''})` : '';
+  const lines = [
+    '## כל מה שאתה יודע לעשות',
+    'זו הרשימה המלאה והעדכנית. כששחף שואל מה אתה יודע לעשות, מה מתוזמן או אם משהו קיים, ענה ממנה ומהפרק הבא.',
+    'אל תענה "אני לא יודע" או "אין לי גישה" על משהו שמופיע כאן.',
+  ];
+  if (has('shahaf-fit-agent')) {
+    lines.push(
+      '• מתאמנים (shahaf-fit-agent): פרטים, תוכניות אימון, תזונה, משקל ותמונות התקדמות, היענות, נפח לפי שריר, ' +
+        'גרפים, דוחות, מנויים, סטטוס, פוש, עריכת תוכניות ויעדים, תבניות, וגיבוי וביטול שינוי (undo_last_change).',
+      '• מאגר המזון: חיפוש מוצר, בדיקת כפילויות והוספת מוצר מצילום תווית.',
+      '• יומן Google (calendar_*): הצגת אירועים, ויצירה, הזזה ומחיקה אחרי אישור.',
+      '• עסק: תמונת מצב, סיכון נטישה ודירוג מתאמנים לבדיקה.',
+    );
+  }
+  if (has('mentally-coach')) lines.push('• אבחון מנטלי (mentally-coach): הנחיות, שאלונים שמולאו ודוח אבחון.');
+  lines.push(
+    '• תמונות: רואה תמונות ששחף שולח (תווית, צילום מסך, מסמך).',
+    '• הודעות קוליות: מתומללות אוטומטית. בתור של הקלטה יש רק כלים שקוראים.',
+    '• חיפוש ברשת: דרך [[WEB: …]], בלי פרטים מזהים של מתאמנים.',
+    '• קבוצות וואטסאפ: חיפוש במה שנכתב בקבוצות ושאלות שלא נענו.',
+  );
+  if (mail) lines.push(`• מייל: קריאה בלבד, דרך [[MAIL: …]]${account}. אי אפשר לשלוח או למחוק.`);
+  if (drive) {
+    lines.push(`• דרייב: חיפוש וקריאה של קבצים, דרך [[DRIVE: …]]${account}.` +
+      (editing ? ' הוספה ועריכה במסמכים וגיליונות רק אחרי "כן ע<מספר>" משחף.' : ''));
+  }
+  lines.push(
+    '• זיכרון העדפות ([[REMEMBER]]), פריטים פתוחים ([[OPEN]]/[[CLOSED]]), משימות מתוזמנות ([[SCHEDULE]]) ' +
+      'ועבודות רקע ארוכות ([[JOB]]).',
+  );
+  if (skills.length) lines.push(`• סקילים: ${skills.map((k) => (k.about ? `${k.name} (${k.about})` : k.name)).join('; ')}.`);
   return lines.join('\n');
 }
