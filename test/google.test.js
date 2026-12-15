@@ -216,7 +216,7 @@ test('[[DRIVE]] questions come out of the reply', () => {
 
 // ---- Several Google accounts ----
 
-import { combineAccounts, makeProposer as proposerFor } from '../src/google-mcp.js';
+import { combineAccounts, makeProposer as proposerFor, pickAccounts, toolsFor as toolsOf } from '../src/google-mcp.js';
 import { readAccounts, readCreds as credsFor, hasScope as anyHasScope, GMAIL_SCOPE as GMAIL } from '../src/google.js';
 import { readPending as pendingIn, describeEdit as describe } from '../src/drive-edits.js';
 import nodeFs from 'node:fs';
@@ -266,4 +266,34 @@ test('a proposed edit remembers the account the file is in, and the approval mes
   assert.equal(rec.account, 'b@x.com');
   assert.equal(pendingIn(root).edits[0].account, 'b@x.com');
   assert.match(describe(rec), /בחשבון:\* b@x\.com/);
+});
+
+test('with a default account, only it is searched unless another account or "all" is named', async () => {
+  const mk = (email) => ({ email, gmail: { search: async () => [{ subject: email }], thread: async () => [{ subject: `t-${email}` }] } });
+  const g = combineAccounts([mk('biz@x.com'), mk('me@x.com')], 'me@x.com').gmail;
+  assert.deepEqual(await g.search('x'), [{ account: 'me@x.com', subject: 'me@x.com' }]);
+  assert.deepEqual(await g.search('x', 5, 'biz@x.com'), [{ account: 'biz@x.com', subject: 'biz@x.com' }]);
+  assert.equal((await g.search('x', 5, 'all')).length, 2);
+  assert.deepEqual(await g.thread('t', undefined), [{ account: 'me@x.com', subject: 't-me@x.com' }]);
+  await assert.rejects(async () => g.search('x', 5, 'nobody@x.com'), /no linked account nobody@x\.com/);
+  assert.deepEqual(pickAccounts([{ email: 'a' }, { email: 'b' }], '', 'gone@x.com').map((a) => a.email), ['a', 'b'], 'a default that is not linked: all');
+});
+
+test('every tool says which account it uses by default, when there are several', () => {
+  const tools = toolsOf({ gmail: {}, accounts: { emails: ['biz@x.com', 'me@x.com'], defaultEmail: 'me@x.com' } });
+  assert.ok(tools.every((t) => /only me@x\.com/.test(t.inputSchema.properties.account.description)));
+  assert.equal(toolsOf({ gmail: {} })[0].inputSchema.properties.account, undefined, 'one account: no extra field');
+});
+
+test('an edit looks for its file in the default account only, unless he named another', async () => {
+  const root = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'gdef-'));
+  const sheet = { get: async () => ({ name: 'גיליון', mimeType: 'application/vnd.google-apps.spreadsheet', trashed: false }) };
+  const missing = { get: async () => { throw new Error('File not found'); } };
+  const accounts = [{ email: 'biz@x.com', auth: sheet }, { email: 'me@x.com', auth: missing }];
+  const propose = proposerFor(root, accounts, { now: () => 1, defaultEmail: 'me@x.com' });
+  await assert.rejects(propose('sheet_append', { fileId: 'abcdefghij1234567890', rows: [['1']] }), /File not found/);
+  const rec = await propose('sheet_append', { fileId: 'abcdefghij1234567890', rows: [['1']], account: 'biz@x.com' });
+  assert.equal(rec.account, 'biz@x.com');
+  const doc = await propose('doc_create', { title: 'חדש', text: 'x' });
+  assert.equal(doc.account, 'me@x.com', 'a new document goes to the default account');
 });
