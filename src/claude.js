@@ -22,7 +22,7 @@ const TURN_TIMEOUT_MS = 6 * 60 * 1000;
 // number must not reach a trainee's data, so changes wait for a typed message.
 const READ_ONLY_TOOLS = [
   ...[
-    'analyze_program_balance', 'audit_exercise_links', 'business_snapshot', 'catalog_check_product',
+    'analyze_program_balance', 'audit_exercise_links', 'business_snapshot', 'calendar_list_events', 'catalog_check_product',
     'catalog_search', 'catalog_writer_status', 'chart_adherence', 'chart_exercise_progress',
     'chart_muscle_volume', 'chart_weight', 'churn_risk', 'diagnoses_missing_files', 'find_exercise_substitutes',
     'get_activity_log', 'get_adherence', 'get_nutrition', 'get_program', 'get_progress', 'get_progress_photos',
