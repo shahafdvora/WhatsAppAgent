@@ -227,3 +227,11 @@ test('jobs are numbered and removed when finished', () => {
 test('templates fill any named value, even one with $ in it', () => {
   assert.equal(fillTemplate('#{{ID}} {{TASK}} {{OPEN}}', { today: '', memory: '', open: 'O', id: 3, task: 'עלות $1' }), '#3 עלות $1 O');
 });
+
+test('an alert from mail counts toward the cap but is not carried into the session', () => {
+  const p = fresh();
+  recordUrgent(p, 'mail-t1', '🔴📧 מייל', at('10:00'), { carry: false });
+  assert.equal(p.urgent.count, 1);
+  assert.equal(withAlerts(p, 'שלום'), 'שלום');
+  assert.equal(backgroundReply('x [[MAIL: q]]'), 'x');
+});

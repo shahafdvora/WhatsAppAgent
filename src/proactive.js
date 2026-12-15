@@ -106,12 +106,16 @@ export function urgentAllowed(p, cfg, key, now = Date.now()) {
   return !p.alertKeys.some((a) => a.key === key && now - a.at < 7 * DAY);
 }
 
-/** Counts an alert that was sent, and keeps it for the next turn of the conversation. */
-export function recordUrgent(p, key, text, now = Date.now()) {
+/**
+ * Counts an alert that was sent, and keeps it for the next turn of the
+ * conversation, unless carry is false: an alert written from mail stays out
+ * of the session that has the fit-agent tools.
+ */
+export function recordUrgent(p, key, text, now = Date.now(), { carry = true } = {}) {
   const { date } = israelNow(now);
   p.urgent = { date, count: urgentToday(p, now) + 1 };
   p.alertKeys = [...p.alertKeys.filter((a) => now - a.at < 7 * DAY), { key, at: now }];
-  carryNotice(p, text);
+  if (carry) carryNotice(p, text);
 }
 
 /** Something sent outside the conversation, for its next turn to know about. */
@@ -203,10 +207,10 @@ export function takeRemember(reply) {
 
 /**
  * What a background turn may send: no bridge markers (memory, tasks and jobs
- * come only from a turn שחף started) and no web lookups (nobody asked).
+ * come only from a turn שחף started) and no web or mail lookups (nobody asked).
  */
 export function backgroundReply(reply) {
-  return takeMarkers(reply).text.replace(/\[\[WEB:\s*[\s\S]+?\]\]/g, '').trim();
+  return takeMarkers(reply).text.replace(/\[\[(WEB|MAIL):\s*[\s\S]+?\]\]/g, '').trim();
 }
 
 // ---- Open items: what is still open, and what was closed ----

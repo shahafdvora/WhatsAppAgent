@@ -19,8 +19,10 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import qrTerminal from 'qrcode-terminal';
 import {
-  answerFromGroup, answerFromWeb, ask, checkInBackground, planGroupSearch, promptIsStale, promptVersion, unansweredInGroup,
+  answerFromGroup, answerFromWeb, ask, askMail, checkInBackground, planGroupSearch, promptIsStale, promptVersion,
+  unansweredInGroup,
 } from './claude.js';
+import { gmailConfigured, takeMailQuestions } from './gmail.js';
 import {
   deleteGroupMessage,
   editGroupMessage,
@@ -667,6 +669,37 @@ async function lookUp(sock, jid, question) {
   }
 }
 
+// ---- Mail ----
+// Read by askMail only: Gmail tools and nothing else, straight to the chat.
+
+const MAIL_NOT_CONNECTED = '📧 הג׳ימייל עוד לא מחובר לבוט. ההוראות ב-README, בחלק "Gmail".';
+
+async function mailLookUp(sock, jid, question) {
+  if (!gmailConfigured(ROOT)) {
+    await send(sock, jid, { text: MAIL_NOT_CONNECTED });
+    return;
+  }
+  log('mail:', question.slice(0, 80));
+  try {
+    const { chunks } = splitReply(await askMail(question)); // text only
+    if (!chunks.length) throw new Error('empty answer');
+    chunks[0] = `📧 *מהמייל:*\n${chunks[0]}`;
+    for (const chunk of chunks) await send(sock, jid, { text: chunk });
+  } catch (e) {
+    log('mail lookup failed:', e.message);
+    await send(sock, jid, { text: `📧 הבדיקה במייל נכשלה: ${e.message.slice(0, 200)}` });
+  }
+}
+
+/** The brief's mail part, or null when there is nothing (or no Gmail). */
+async function mailDigest() {
+  if (!gmailConfigured(ROOT)) return null;
+  const answer = (await askMail(fillTemplate(readTemplate('mail-brief-prompt.md'), {
+    today: todayLabel(), memory: readMemory(ROOT),
+  }))).trim();
+  return answer && !/^אין[.!]?$/.test(answer) ? `📧 *מייל שמחכה לך:*\n${answer}` : null;
+}
+
 // ---- Talking to the agent ----
 
 /** One turn in a chat's saved session; passes on a changed prompt.md. */
@@ -683,7 +716,8 @@ async function askInSession(jid, text, { readOnly = false } = {}) {
 
 /** Sends a reply: text in chunks, then the charts and reports it names, then web lookups. */
 async function deliver(sock, jid, reply, { web = true } = {}) {
-  const found = takeWebQuestions(reply || '(אין תשובה)');
+  const mail = takeMailQuestions(reply || '(אין תשובה)');
+  const found = takeWebQuestions(mail.text || (mail.questions.length ? '' : '(אין תשובה)'));
   const { chunks, images, files } = splitReply(found.text);
   for (const chunk of chunks) await send(sock, jid, { text: chunk });
   for (const p of images) {
@@ -703,6 +737,7 @@ async function deliver(sock, jid, reply, { web = true } = {}) {
   }
   log('->', (chunks[0] || '').slice(0, 80));
   if (web) for (const q of found.questions) await lookUp(sock, jid, q);
+  if (web) for (const q of mail.questions) await mailLookUp(sock, jid, q);
 }
 
 // ---- Proactive: morning brief and urgent alerts (see proactive.js) ----
@@ -758,19 +793,34 @@ async function runBrief(sock, { manual = false } = {}) {
   }
   const groups = await groupsUnanswered().catch((e) => log('group unanswered failed:', e.message));
   if (groups) for (const chunk of splitReply(groups).chunks) await send(sock, jid, { text: chunk });
+  const mail = await mailDigest().catch((e) => {
+    log('mail digest failed:', e.message);
+    return `📧 לא הצלחתי לבדוק את המייל: ${e.message.slice(0, 200)}`;
+  });
+  if (mail) for (const chunk of splitReply(mail).chunks) await send(sock, jid, { text: chunk });
 }
 
-/** A check between briefs. Silent unless something is urgent, under the daily cap, and new. */
+/** A check between briefs: trainees and calendar, then mail. Silent unless something is urgent. */
 async function runUrgentCheck(sock) {
   const p = proactiveState(state);
   p.lastCheckAt = Date.now();
   saveState();
-  const raw = await checkInBackground(fillTemplate(readTemplate('urgent-prompt.md'), {
-    today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p),
-  }));
-  const found = parseUrgent(raw);
+  const vars = { today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p) };
+  const sources = [['trainees', () => checkInBackground(fillTemplate(readTemplate('urgent-prompt.md'), vars))]];
+  if (gmailConfigured(ROOT)) sources.push(['mail', () => askMail(fillTemplate(readTemplate('mail-urgent-prompt.md'), vars))]);
+  for (const [name, run] of sources) {
+    try {
+      await sendIfUrgent(sock, name, parseUrgent(await run()));
+    } catch (e) {
+      log(`urgent check (${name}) failed:`, e.message);
+    }
+  }
+}
+
+async function sendIfUrgent(sock, source, found) {
+  const p = proactiveState(state);
   if (!found) {
-    log('urgent check: nothing urgent');
+    log(`urgent check (${source}): nothing urgent`);
     return;
   }
   if (!urgentAllowed(p, proactive, found.key)) {
@@ -782,7 +832,7 @@ async function runUrgentCheck(sock) {
   if (!chunks.length) return;
   const jid = ownerJid();
   for (const chunk of chunks) await send(sock, jid, { text: chunk });
-  recordUrgent(p, found.key, chunks.join('\n'));
+  recordUrgent(p, found.key, chunks.join('\n'), Date.now(), { carry: source !== 'mail' });
   saveState();
   log('urgent alert sent:', found.key);
 }

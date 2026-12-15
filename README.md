@@ -36,6 +36,9 @@
   לא נתקע בינתיים. עד 3 במקביל.
 - **פתוח וסגור**: הסוכן מסמן דברים שצריך לחזור אליהם (עם תאריך להעלות אותם), והתדריך מעלה אותם
   בזמן. `/סטטוס` מציג את מה שפתוח.
+- **ג׳ימייל (קריאה בלבד)**: "יש משהו מדנה במייל?" נענה מתוך המייל. התדריך מוסיף מה מחכה לתשובה שלך,
+  והבדיקות במהלך היום מתריעות על מייל דחוף. מיילים נקראים רק בקריאה נפרדת שיש לה כלי מייל ותו לא,
+  והתשובה הולכת ישר לצ'אט ולא לסשן עם כלי המתאמנים. הבוט לא יכול לשלוח, למחוק או לסמן מיילים.
 
 ## יציבות
 
@@ -71,6 +74,27 @@
 6. `npm start` ← מופיע קוד צימוד בן 8 תווים ← בטלפון של הבוט: מכשירים מקושרים ←
    קישור מכשיר ← קישור באמצעות מספר טלפון.
 
+## Gmail (חיבור חד-פעמי, במחשב)
+
+1. ב-https://console.cloud.google.com: פרויקט חדש ← APIs & Services ← Library ← **Gmail API** ← Enable.
+2. **OAuth consent screen**: External, שם כלשהו, המייל שלך. ב-Audience להוסיף את עצמך כ-Test user, ואז
+   **Publish app** (במצב Testing החיבור פג אחרי 7 ימים). האזהרה "Google hasn't verified this app" צפויה:
+   Advanced ← Continue. האפליקציה שלך ורק אתה משתמש בה.
+3. **Credentials** ← Create credentials ← OAuth client ID ← סוג **Desktop app** ← להוריד את קובץ ה-JSON.
+4. בתיקיית הבוט במחשב:
+   ```
+   npm run gmail-auth -- "C:\Users\<you>\Downloads\client_secret_....json"
+   ```
+   נפתח דפדפן, מאשרים **קריאה בלבד**, ונוצר `gmail-token.json`.
+5. להעתיק לשרת (`npm run deploy` לא שולח אותו, בכוונה):
+   ```
+   scp -i "$env:USERPROFILE\.ssh\oracle-agent.key" gmail-token.json ubuntu@<IP>:agent/WhatsAppAgent/
+   ssh -i "$env:USERPROFILE\.ssh\oracle-agent.key" ubuntu@<IP> "chmod 600 agent/WhatsAppAgent/gmail-token.json"
+   ```
+   אין צורך להפעיל מחדש: הבוט בודק את הקובץ בכל פעם.
+
+ביטול: https://myaccount.google.com/permissions ← להסיר את האפליקציה. אחרי זה הבוט כותב שהחיבור פג.
+
 ## הרצה על שרת Oracle (חינמי, 24/7)
 
 ראו [deploy/oracle/README.md](deploy/oracle/README.md): יצירת השרת, ואז סקריפט
@@ -87,5 +111,6 @@
 | `bin/` | claude.exe, גדול מדי ל-GitHub |
 | `mcp.json` | נתיב מקומי |
 | `proactive-memory.md` | העדפות והחלטות של שחף לתדריך |
+| `gmail-token.json`, `client_secret*.json` | גישה למייל של שחף |
 
 לעולם לא להוסיף אותם לריפו, גם לא כשהוא פרטי.
