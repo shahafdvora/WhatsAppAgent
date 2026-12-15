@@ -4,7 +4,7 @@
 //
 // The rules שחף set (15/12/2026):
 // • One brief a day, at 07:30. Nothing else during the day unless it is truly
-//   urgent, and then at most 2 a day.
+//   urgent, and then at most 5 a day (raised from 2 the same day).
 // • The agent only reads and prepares. Anything that sends, writes, deletes or
 //   costs money waits for "כן <מספר>" from him. That is enforced twice: the
 //   background turns run with read-only tools only, and prompt.md tells the
@@ -34,7 +34,7 @@ export function proactiveConfig(env = process.env) {
     checkEveryHours: num(env.PROACTIVE_CHECK_HOURS, 6),
     checkFrom: time(env.PROACTIVE_CHECK_FROM, '09:00'),
     checkTo: time(env.PROACTIVE_CHECK_TO, '22:00'),
-    maxUrgentPerDay: num(env.PROACTIVE_MAX_URGENT, 2),
+    maxUrgentPerDay: num(env.PROACTIVE_MAX_URGENT, 5),
   };
 }
 

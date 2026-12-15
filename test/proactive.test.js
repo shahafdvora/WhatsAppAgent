@@ -19,7 +19,7 @@ const fresh = () => proactiveState({});
 test('defaults are what שחף asked for', () => {
   assert.equal(cfg.enabled, true);
   assert.equal(cfg.briefAt, '07:30');
-  assert.equal(cfg.maxUrgentPerDay, 2);
+  assert.equal(cfg.maxUrgentPerDay, 5);
   assert.equal(cfg.checkEveryHours, 6);
   assert.equal(cfg.checkTo, '22:00');
   assert.equal(proactiveConfig({ PROACTIVE: 'off' }).enabled, false);
@@ -62,21 +62,22 @@ test('urgent checks: only in hours, after the brief, spaced, and not past the da
   p.lastCheckAt = at('09:30');
   assert.equal(checkDue(p, cfg, at('15:29')), false, 'about every 6 hours');
   assert.equal(checkDue(p, cfg, at('15:30')), true);
-  recordUrgent(p, 'a', 'x', at('10:00'));
-  recordUrgent(p, 'b', 'y', at('11:00'));
-  assert.equal(checkDue(p, cfg, at('15:00')), false, 'two sent today: no point checking');
+  for (const k of ['a', 'b', 'c', 'd', 'e']) recordUrgent(p, k, 'x', at('10:00'));
+  assert.equal(checkDue(p, cfg, at('15:30')), false, 'five sent today: no point checking');
   assert.equal(checkDue(p, cfg, at('09:30', '2026-12-16')), false, 'new day still waits for its brief');
 });
 
-test('the same alert is not sent twice in a week, and never more than 2 a day', () => {
+test('the same alert is not sent twice in a week, and never more than 5 a day', () => {
   const p = fresh();
   assert.equal(urgentAllowed(p, cfg, 'k1', at('10:00')), true);
   recordUrgent(p, 'k1', 'text', at('10:00'));
   assert.equal(urgentAllowed(p, cfg, 'k1', at('14:00')), false);
   assert.equal(urgentAllowed(p, cfg, 'k1', at('10:00', '2026-12-23')), true);
-  recordUrgent(p, 'k2', 'text', at('11:00'));
-  assert.equal(urgentAllowed(p, cfg, 'k3', at('12:00')), false);
-  assert.equal(urgentAllowed(p, cfg, 'k3', at('12:00', '2026-12-16')), true);
+  for (const k of ['k2', 'k3', 'k4']) recordUrgent(p, k, 'text', at('11:00'));
+  assert.equal(urgentAllowed(p, cfg, 'k5', at('12:00')), true, 'fifth still allowed');
+  recordUrgent(p, 'k5', 'text', at('12:00'));
+  assert.equal(urgentAllowed(p, cfg, 'k6', at('13:00')), false);
+  assert.equal(urgentAllowed(p, cfg, 'k6', at('12:00', '2026-12-16')), true);
 });
 
 test('an alert sent outside the conversation is carried into the next turn, once', () => {
@@ -135,7 +136,7 @@ test('status says what runs and what is used up', () => {
   const s = statusLines(p, cfg, '- a\n- b', at('12:00'));
   assert.match(s, /פעילות/);
   assert.match(s, /היום כבר נשלח/);
-  assert.match(s, /נשלחו היום 1 מתוך 2/);
+  assert.match(s, /נשלחו היום 1 מתוך 5/);
   assert.match(s, /העדפות שמורות: 2/);
 });
 
