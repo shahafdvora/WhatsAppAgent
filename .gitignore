@@ -13,3 +13,10 @@ bot.log
 *.log
 # Machine-specific path to SecondCoach; mcp.example.json is the template.
 mcp.json
+mcp.json.bak
+# Photos שחף sends, downloaded so the agent can look at them. Transient.
+inbox/
+# Which process holds the WhatsApp link. One bot per device.
+bot.lock
+# מה שהמפקח רושם על נפילה, עד שהבוט מוסר את זה בוואטסאפ.
+incident.json

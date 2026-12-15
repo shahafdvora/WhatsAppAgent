@@ -7,15 +7,66 @@ import path from 'node:path';
 
 export const MAX_CHUNK = 3500;
 
+// Each agent writes its output under its own project root: the fit-agent's
+// charts in charts/, Mentally_Coach's reports in output/reports/.
+const OUTPUTS = [
+  { sub: ['charts'], exts: ['.png'] },
+  { sub: ['output', 'reports'], exts: ['.png', '.pdf'] },
+];
+
+/**
+ * Where each MCP server actually lives, read from mcp.json.
+ *
+ * The folders used to be guessed as siblings of this repo. That guess was
+ * wrong: שחף has two checkouts of SecondCoach, and mcp.json points at the one
+ * that is NOT the sibling — so every chart the agent produced was refused as
+ * "outside the allowed folders", silently. Reading the same file the CLI reads
+ * means the two can no longer disagree.
+ */
+export function serverRoots(root, { readFile = fs.readFileSync } = {}) {
+  let config;
+  try {
+    config = JSON.parse(readFile(path.join(root, 'mcp.json'), 'utf8'));
+  } catch {
+    return [];
+  }
+  const roots = [];
+  for (const spec of Object.values(config.mcpServers ?? {})) {
+    const entry = (spec.args ?? []).find((a) => typeof a === 'string' && !a.startsWith('-'));
+    if (!entry) continue;
+    // "<project>/src/index.js" -> "<project>". Two levels up from the entry
+    // file, which is how every server here is laid out.
+    roots.push(path.resolve(path.dirname(path.dirname(path.resolve(root, entry)))));
+  }
+  return roots;
+}
+
 /**
  * Only files the agents produce may be sent: fit-agent charts (PNG) and
  * Mentally_Coach diagnosis reports (PNG and PDF).
+ *
+ * Falls back to the sibling layout when there is no mcp.json, so a fresh
+ * checkout still behaves, and keeps it alongside what mcp.json says: a path
+ * listed twice costs nothing, a path missing costs a chart.
  */
-export function defaultSendable(root) {
-  return [
-    { dir: path.resolve(root, '..', 'SecondCoach', 'charts'), exts: ['.png'] },
-    { dir: path.resolve(root, '..', 'Mentally_Coach', 'output', 'reports'), exts: ['.png', '.pdf'] },
+export function defaultSendable(root, opts) {
+  const roots = [
+    ...serverRoots(root, opts),
+    path.resolve(root, '..', 'SecondCoach'),
+    path.resolve(root, '..', 'Mentally_Coach'),
   ];
+  const seen = new Set();
+  const out = [];
+  for (const base of roots) {
+    for (const { sub, exts } of OUTPUTS) {
+      const dir = path.join(base, ...sub);
+      const key = `${dir.toLowerCase()}|${exts.join()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ dir, exts });
+    }
+  }
+  return out;
 }
 
 /** Pulls [[IMAGE: …]] and [[FILE: …]] out of the reply and splits the rest. */

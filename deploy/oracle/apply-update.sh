@@ -38,11 +38,10 @@ printf '   %s\n' "${changed[@]}"
 for f in "${changed[@]}"; do
   case "$f" in *.js|*.mjs) node --check "$f" || { echo "Syntax error in $f. Nothing changed."; exit 1; } ;; esac
 done
-systemctl is-active -q "$SERVICE" || {
-  echo "The bot is not running on the server, so an update could not be checked. Nothing changed."
-  echo "See: sudo journalctl -u $SERVICE -n 50"
-  exit 1
-}
+# A stopped bot (unlinked, say) is updated without starting it: starting it is
+# a separate decision, and a new link needs someone at the phone.
+running=1
+systemctl is-active -q "$SERVICE" || running=0
 
 # A restart in the middle of an answer would lose it.
 voice_cpu() { ps -u "$USER" -o cputimes=,args= | awk '/transcribe\.py/ && !/awk/ {s+=$1} END {print s+0}'; }
@@ -51,6 +50,7 @@ idle() {
   local a; a="$(voice_cpu)"; sleep 2; [ "$a" = "$(voice_cpu)" ]
 }
 for i in $(seq 100); do
+  [ "$running" = 0 ] && break
   idle && break
   [ "$i" = 1 ] && say "the bot is answering someone; waiting"
   [ "$i" = 100 ] && { echo "Still busy after several minutes. Nothing changed."; exit 1; }
@@ -140,6 +140,10 @@ roll_back() {
 for f in "${changed[@]}"; do mkdir -p "$APP/$(dirname "$f")"; cp "$f" "$APP/$f"; done
 install_packages || roll_back "npm ci"
 tools_answer || roll_back "a tool server does not start"
+if [ "$running" = 0 ]; then
+  say "UPDATED, but the bot was not running and was left stopped"
+  exit 0
+fi
 say "restarting the bot"
 restarted=1
 bot_connects || roll_back "the bot did not connect"

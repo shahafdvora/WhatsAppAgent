@@ -6,9 +6,13 @@
   "private": true,
   "main": "src/index.js",
   "scripts": {
-    "start": "node --env-file-if-exists=.env src/index.js",
+    "start": "node tool/run.mjs",
     "test": "node --test test/*.test.js",
-    "deploy": "node deploy/oracle/update.mjs"
+    "deploy": "node deploy/oracle/update.mjs",
+    "doctor": "node tool/mcp-doctor.mjs",
+    "arrived": "node tool/what-arrived.mjs",
+    "start:once": "node --env-file-if-exists=.env src/index.js",
+    "fix-config": "node tool/fix-config.mjs"
   },
   "dependencies": {
     "baileys": "^7.0.0-rc.9",

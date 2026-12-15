@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { inboxDir } from './inbox.js';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_CONFIG = path.join(ROOT, 'mcp.json');
 const PROMPT_FILE = path.join(ROOT, 'prompt.md');
@@ -21,27 +23,43 @@ const TURN_TIMEOUT_MS = 6 * 60 * 1000;
 const READ_ONLY_TOOLS = [
   ...[
     'analyze_program_balance', 'audit_exercise_links', 'business_snapshot', 'catalog_check_product',
-    'catalog_search', 'chart_adherence', 'chart_exercise_progress', 'chart_muscle_volume', 'chart_weight',
-    'churn_risk', 'diagnoses_missing_files', 'find_exercise_substitutes', 'get_activity_log', 'get_adherence',
-    'get_nutrition', 'get_program', 'get_progress', 'get_progress_photos', 'get_sets_by_muscle',
-    'get_sets_by_session', 'get_subscription_history', 'get_trainee', 'get_volume_by_muscle',
-    'get_weight_history', 'intake_status', 'library_coverage', 'list_programs', 'list_snapshots',
-    'list_templates', 'list_trainees', 'preview_template', 'review_all_trainees', 'search_exercises',
-    'trainee_business_card', 'trainee_report_card',
+    'catalog_search', 'catalog_writer_status', 'chart_adherence', 'chart_exercise_progress',
+    'chart_muscle_volume', 'chart_weight', 'churn_risk', 'diagnoses_missing_files', 'find_exercise_substitutes',
+    'get_activity_log', 'get_adherence', 'get_nutrition', 'get_program', 'get_progress', 'get_progress_photos',
+    'get_sets_by_muscle', 'get_sets_by_session', 'get_subscription_history', 'get_trainee', 'get_volume_by_muscle',
+    'get_weight_history', 'intake_status', 'library_coverage', 'list_incoming_images', 'list_programs',
+    'list_snapshots', 'list_templates', 'list_trainees', 'preview_template', 'read_incoming_image',
+    'review_all_trainees', 'search_exercises', 'trainee_business_card', 'trainee_report_card',
   ].map((t) => `mcp__shahaf-fit-agent__${t}`),
   ...['get_guidelines', 'list_form_responses', 'get_form_response', 'render_report'].map((t) => `mcp__mentally-coach__${t}`),
 ];
 const ALL_TOOLS = ['mcp__shahaf-fit-agent', 'mcp__mentally-coach'];
 
+// The only built-in. Without it .claude/skills is dead weight (checked
+// 14/12/2026: with '' the agent has no Skill tool and no skills); a skill is
+// only instructions, and what it can DO still comes from the MCP servers.
+// Deliberately left out: Bash, Read, Write and Edit (the agent holds trainee
+// data and can write to Firestore); WebSearch, because web text must not enter
+// a session with those tools (web.js runs searches in a separate call); Agent,
+// SendMessage, ListAgents and Cron*, which nothing here needs.
+const BUILT_INS = ['Skill'];
+
 const agentArgs = (allowed) => [
   '--mcp-config', MCP_CONFIG,
   '--strict-mcp-config',
-  // No built-in tools at all (no Bash, no file edits): only the fit-agent and
-  // the intake-analysis agent (Mentally_Coach).
-  '--tools', '',
-  '--allowedTools', ...allowed,
+  '--tools', BUILT_INS.join(','),
+  // --tools says which built-ins exist, --allowedTools which run without a
+  // human approving; headless -p has nobody to ask. Each flag takes ONE
+  // comma-separated value (checked 14/12/2026: a list of values makes the CLI
+  // stop before granting any tool).
+  '--allowedTools', [...allowed, ...BUILT_INS].join(','),
   '--append-system-prompt-file', PROMPT_FILE,
 ];
+
+/** What a typed message gets; exported for the tests. */
+export const AGENT_ARGS = agentArgs(ALL_TOOLS);
+/** What a voice message gets. */
+export const READ_ONLY_AGENT_ARGS = agentArgs(READ_ONLY_TOOLS);
 
 // For anything that reads group text: no tools, no MCP servers and no saved
 // session, so a message planted in a group can't act or linger.
@@ -57,7 +75,7 @@ function isolatedArgs(promptFile) {
 
 // The desktop app bundles the CLI under %APPDATA%\Claude\claude-code\<version>
 // and adds a new folder on each update, so pick the newest one.
-function findClaudeExe() {
+export function findClaudeExe() {
   if (process.env.CLAUDE_EXE) return process.env.CLAUDE_EXE;
   const base = path.join(process.env.APPDATA || '', 'Claude', 'claude-code');
   const versions = fs.existsSync(base) ? fs.readdirSync(base) : [];
@@ -73,7 +91,14 @@ function runOnce(text, extraArgs) {
   const args = ['-p', '--output-format', 'json', ...extraArgs];
 
   return new Promise((resolve, reject) => {
-    const child = spawn(findClaudeExe(), args, { cwd: ROOT, env: process.env, windowsHide: true });
+    // The fit-agent resolves FIT_AGENT_INBOX_DIR to find a photo the bridge
+    // saved. Set it here, as an absolute path, so the two sides cannot
+    // disagree: the MCP server inherits this environment through the CLI, and
+    // nobody has to keep a relative path in mcp.json in step with this file.
+    // A value already in mcp.json still wins, which is what makes an override
+    // possible at all.
+    const env = { ...process.env, FIT_AGENT_INBOX_DIR: inboxDir(ROOT) };
+    const child = spawn(findClaudeExe(), args, { cwd: ROOT, env, windowsHide: true });
     let out = '';
     let err = '';
     const timer = setTimeout(() => {

@@ -36,6 +36,11 @@ import { exportText, importId, MAX_FILE_BYTES, parseExport, shapeOf } from './im
 import { defaultSendable, safeOutputPath as safeOutputPathIn, splitReply } from './outbound.js';
 import { audioOf, MAX_VOICE_SECONDS, transcribe, voiceInstalled, warmUpVoice } from './voice.js';
 import { privateDetail, takeWebQuestions } from './web.js';
+import { describeMessage, imageOf, imagePrompt, saveIncomingImage } from './inbox.js';
+import { alreadyRunningMessage, banner, claimLock, EXIT_NO_RESTART, releaseLock } from './startup.js';
+import { installCrashHandlers, makeLog } from './logging.js';
+import { clearIncidents, incidentMessage, readIncidents, recordIncident } from './incident.js';
+import { fullNotice, makeQueue, waitNotice } from './queue.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUTH_DIR = path.join(ROOT, 'auth');
@@ -59,12 +64,20 @@ const allowedLids = new Set(
 
 if (allowedNumbers.size === 0 && allowedLids.size === 0) {
   console.error('ALLOWED_NUMBERS is empty in .env. Refusing to start: the bot would answer nobody.');
-  process.exit(1);
+  process.exit(EXIT_NO_RESTART);
 }
 
-function log(...a) {
-  console.log(new Date().toLocaleTimeString('he-IL'), ...a);
-}
+const log = makeLog(ROOT);
+
+// Anything the code did not catch. Without this the process dies with a stack
+// trace nobody is watching, and the only symptom is that answers stop.
+installCrashHandlers({
+  log,
+  onFatal: ({ kind, message }) => {
+    releaseLock(ROOT);
+    recordIncident(ROOT, { reason: `${kind}: ${message.split('\n')[0]}` });
+  },
+});
 
 function loadState() {
   try {
@@ -632,8 +645,8 @@ let pairingRequested = false;
 let failedConnects = 0;
 const STABLE_MS = 60 * 1000;
 
-// One Claude call at a time, in arrival order.
-let queue = Promise.resolve();
+// One Claude call at a time, in arrival order — bounded, and visible.
+const queue = makeQueue();
 
 async function handle(sock, msg) {
   const jid = msg.key.remoteJid;
@@ -641,6 +654,10 @@ async function handle(sock, msg) {
   await sock.readMessages([msg.key]);
   // Before any work: a change must not be made when its answer can't be sent.
   if (await stoppedByLimit(sock, jid)) return;
+
+  // Anything that is not plain text: say what arrived, so a message the bot
+  // cannot use is visible here rather than only as a dead-end reply.
+  if (!msg.message?.conversation) log('   ', describeMessage(msg.message));
 
   const doc = documentOf(msg.message);
   if (doc && isExportFile(doc)) {
@@ -672,8 +689,27 @@ async function handle(sock, msg) {
     if (!text) return;
   }
 
-  if (!text) {
-    await send(sock, jid, { text: 'אני מבין הודעות טקסט והקלטות קוליות.' });
+  // A photo: download it into the inbox and hand the agent its file name, so
+  // it can look at it with read_incoming_image. Without this the bytes are
+  // dropped and a caption arrives with no context at all — worse than silence,
+  // because the agent cannot tell that anything was lost.
+  let prompt = text;
+  const img = imageOf(msg.message);
+  if (img) {
+    try {
+      const buffer = await downloadFile(sock, msg);
+      const name = saveIncomingImage(ROOT, buffer, img.mimetype);
+      log(`<- image ${name} (${Math.round(buffer.length / 1024)}KB)`);
+      prompt = imagePrompt(name, text);
+    } catch (e) {
+      log('image download failed:', e.message);
+      await send(sock, jid, { text: 'לא הצלחתי להוריד את התמונה. אפשר לשלוח שוב?' });
+      return;
+    }
+  }
+
+  if (!prompt) {
+    await send(sock, jid, { text: 'אני מבין טקסט, תמונות והקלטות קוליות. סרטון — עדיין לא.' });
     return;
   }
   if (/^\s*(\/new|חדש)[\s.]*$/.test(text)) {
@@ -683,12 +719,14 @@ async function handle(sock, msg) {
     return;
   }
 
-  log('<-', text.slice(0, 80));
+  log('<-', prompt.slice(0, 80));
   await sock.sendPresenceUpdate('composing', jid);
   try {
     // A question about a group never reaches the agent's session, so group
     // text never sits next to the fit-agent tools.
-    const group = await findGroup(sock, text);
+    // Group matching runs on שחף's own words only — never on the marker added
+    // for a photo, and not at all when a photo arrived with no caption.
+    const group = text ? await findGroup(sock, text) : null;
     if (group) {
       const { chunks } = splitReply(await answerAboutGroup(group, text)); // no images from group answers
       for (const chunk of chunks) await send(sock, jid, { text: chunk });
@@ -700,7 +738,7 @@ async function handle(sock, msg) {
     const promptChanged = promptIsStale(state, jid, version);
     if (promptChanged) log('prompt.md changed, passing it on to the open conversation');
     const { reply, sessionId } = await ask(
-      audio ? `${VOICE_NOTE}\n${text}` : text,
+      audio ? `${VOICE_NOTE}\n${prompt}` : prompt,
       state.sessions[jid],
       { readOnly: !!audio, promptChanged },
     );
@@ -735,6 +773,17 @@ async function handle(sock, msg) {
   } finally {
     await sock.sendPresenceUpdate('paused', jid);
   }
+}
+
+/** Delivers and clears whatever the supervisor or a crash left behind. */
+async function reportIncidents(sock) {
+  const text = incidentMessage(readIncidents(ROOT));
+  if (!text) return;
+  const to = [...allowedNumbers][0];
+  if (!to) return;
+  await send(sock, `${to}@s.whatsapp.net`, { text });
+  clearIncidents(ROOT);
+  log('reported a fall to', to);
 }
 
 async function start() {
@@ -784,6 +833,9 @@ async function start() {
       stableTimer = setTimeout(() => {
         failedConnects = 0;
       }, STABLE_MS);
+      // Tell שחף what he missed. He cannot be reached while the bot is down,
+      // so the first moment it is back up is the first chance to say anything.
+      reportIncidents(sock).catch((e) => log('incident report failed:', e.message));
       syncGroups(sock)
         .then(() => backfillGroups(sock))
         .catch((e) => log('group sync failed:', e.message));
@@ -794,6 +846,8 @@ async function start() {
       const stop = stopReason(code);
       if (stop) {
         log(`STOPPED (${code}): ${stop}`);
+        recordIncident(ROOT, { reason: `וואטסאפ סגר את החיבור (${code}): ${stop}` });
+        releaseLock(ROOT);
         process.exit(STOP_EXIT_CODE);
       }
       // 515 is the normal restart right after linking, not a failure.
@@ -832,7 +886,14 @@ async function start() {
       }
       if (type !== 'notify') log('catching up on message from', new Date(ts).toLocaleString('he-IL'));
       markHandled(msg.key.id, ts);
-      queue = queue.then(() => handle(sock, msg)).catch((e) => log('handler error:', e.message));
+      const { queued, ahead } = queue.add(() => handle(sock, msg));
+      if (!queued) {
+        log('queue full, refused a message');
+        send(sock, jid, { text: fullNotice() }).catch((e) => log('reply failed:', e.message));
+        continue;
+      }
+      const notice = waitNotice(ahead);
+      if (notice) send(sock, jid, { text: notice }).catch((e) => log('reply failed:', e.message));
     }
   });
 
@@ -879,6 +940,25 @@ async function start() {
     }
   });
 }
+
+// One bot per linked device. A second one logs both out of WhatsApp, and the
+// only symptom is silence.
+const lock = claimLock(ROOT);
+if (!lock.ok) {
+  console.error(alreadyRunningMessage(lock.pid));
+  process.exit(EXIT_NO_RESTART);
+}
+if (lock.ok === 'stale') log('נמצאה נעילה ישנה מתהליך שכבר אינו רץ. ממשיך.');
+for (const signal of ['exit', 'SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    releaseLock(ROOT);
+    if (signal !== 'exit') process.exit(0);
+  });
+}
+
+// Which app, from which folder, against which SecondCoach. Printed every time
+// because both of those were wrong on 14/12 and nothing said so.
+console.log(banner(ROOT));
 
 pruneGroups();
 if (voiceInstalled()) warmUpVoice();

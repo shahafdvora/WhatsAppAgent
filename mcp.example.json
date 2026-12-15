@@ -4,7 +4,10 @@
       "command": "node",
       "args": [
         "../SecondCoach/src/index.js"
-      ]
+      ],
+      "env": {
+        "FIT_AGENT_INBOX_DIR": "./inbox"
+      }
     },
     "mentally-coach": {
       "command": "node",
