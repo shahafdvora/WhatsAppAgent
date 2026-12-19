@@ -124,7 +124,7 @@ export function shellQuote(value) {
 
 /**
  * The official servers for the linked accounts.
- * Returns { mcpServers, allowed, disallowed, accounts: [{ server, service, email }] }.
+ * Returns { mcpServers, allowed, disallowed, accounts: [{ server, service, email, file }] }.
  */
 export function officialServers(root, { node = process.execPath, helper } = {}) {
   const helperPath = helper || path.join(root, 'tool', 'google-mcp-headers.mjs');
@@ -143,7 +143,7 @@ export function officialServers(root, { node = process.execPath, helper } = {}) 
       };
       allowed.push(...READ_TOOLS[service].map((t) => `mcp__${name}__${t}`));
       disallowed.push(...WRITE_TOOLS[service].map((t) => `mcp__${name}__${t}`));
-      accounts.push({ server: name, service, email: acct.email });
+      accounts.push({ server: name, service, email: acct.email, file: acct.file });
     }
   });
   return { mcpServers, allowed, disallowed, accounts };

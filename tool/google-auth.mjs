@@ -109,7 +109,7 @@ const server = http.createServer(async (req, res) => {
     console.log(`\nConnected ${email}. Saved ${OUT}`);
     console.log(`Granted: ${granted.map((sc) => sc.split('/').pop()).join(', ')}`);
     console.log(AGENT
-      ? 'Now copy it to the server (see README, "Google דרך שרתי ה-MCP של Google"), then run npm run doctor -- --google.'
+      ? 'Now copy it to the server (see README, "Google דרך שרתי ה-MCP של Google"), then run npm run doctor:google.'
       : 'Now copy it to the server (see README, "Google").');
     server.close();
   } catch (e) {

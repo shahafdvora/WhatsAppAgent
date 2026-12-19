@@ -15,11 +15,6 @@ import { agentAccounts, officialServers, READ_TOOLS, WRITE_TOOLS } from '../src/
 import { headersFor } from './google-mcp-headers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-try {
-  process.loadEnvFile(path.join(ROOT, '.env'));
-} catch {
-  /* no .env */
-}
 
 const PROTOCOL = '2025-06-18';
 
@@ -59,6 +54,23 @@ export function checkTools(service, tools) {
   return { missing, notReadOnly, unknownWrites };
 }
 
+/** What to do about a Google error, in a line, for the errors that have a known fix. */
+export function explainError(text) {
+  const t = String(text || '');
+  const api = t.match(/(Gmail|Drive) MCP API has not been used in project (\d+)|(Gmail|Drive) MCP API .*disabled/);
+  if (api) {
+    const name = api[1] || api[3];
+    return `צריך להפעיל את ${name} MCP API בפרויקט ב-Google Cloud (שלב 1 ב-README), לחכות כמה דקות ולהריץ שוב.`;
+  }
+  if (/invalid[_ ]token|not .*AI-powered agent|unregistered client/i.test(t)) {
+    return 'Google לא מקבלת את ה-client: צריך client שסומן "Use this client for an AI-powered agent" (שלב 2 ב-README) ולקשר מחדש עם --agent-client.';
+  }
+  if (/insufficient.*scope|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(t)) {
+    return 'לטוקן חסרה הרשאה: לקשר מחדש עם npm run google-auth -- --agent-client ….';
+  }
+  return '';
+}
+
 const PROBE = {
   gmail: { name: 'search_threads', arguments: { query: 'newer_than:1d', pageSize: 1 } },
   drive: { name: 'list_recent_files', arguments: { pageSize: 1, excludeContentSnippets: true } },
@@ -74,11 +86,10 @@ async function checkServers() {
   const { mcpServers, accounts: servers } = officialServers(ROOT);
   for (const s of servers) {
     const { url } = mcpServers[s.server];
-    const file = accounts.find((a) => a.email === s.email)?.file;
     process.stdout.write(`\n${s.server} (${s.email || 'ללא כתובת'}):\n`);
     let auth;
     try {
-      auth = await headersFor(file);
+      auth = await headersFor(s.file);
       console.log('  ✓ headersHelper: קיבל access token');
     } catch (e) {
       console.log(`  ✗ headersHelper: ${e.message}`);
@@ -91,6 +102,8 @@ async function checkServers() {
       ok = false;
       continue;
     }
+    // The handshake ends with this notification; a strict server refuses calls before it.
+    await rpc(url, auth, { method: 'notifications/initialized' }, { session: init.session });
     const list = await rpc(url, auth, { id: 2, method: 'tools/list' }, { session: init.session });
     const tools = list.json?.result?.tools || [];
     const c = checkTools(s.service, tools);
@@ -103,6 +116,8 @@ async function checkServers() {
     const err = call.json?.error?.message || (call.json?.result?.isError ? JSON.stringify(call.json.result.content).slice(0, 200) : '');
     if (call.status !== 200 || err) {
       console.log(`  ✗ ${PROBE[s.service].name}: HTTP ${call.status} ${err || call.text.slice(0, 200)}`);
+      const fix = explainError(err || call.text);
+      if (fix) console.log(`    ← ${fix}`);
       ok = false;
     } else {
       console.log(`  ✓ ${PROBE[s.service].name}: התחברות עובדת`);
@@ -136,6 +151,12 @@ function turn() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Only when run as the doctor: a test that imports rpc must not get the bot's .env.
+  try {
+    process.loadEnvFile(path.join(ROOT, '.env'));
+  } catch {
+    /* no .env */
+  }
   console.log('=== שרתי ה-MCP של Google ===');
   let ok = await checkServers();
   if (ok && process.argv.includes('--turn')) ok = await turn();

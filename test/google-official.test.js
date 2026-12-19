@@ -248,3 +248,39 @@ test('doctor rpc reads both a JSON answer and a single SSE event', async () => {
   const b = await rpc('https://x', {}, { id: 1, method: 'ping' }, { fetchImpl: mk('event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"ok":1}}\n\n', 'text/event-stream') });
   assert.deepEqual(b.json.result, { ok: 1 });
 });
+
+test('doctor explains the Google errors that have a known fix', async () => {
+  const { explainError } = await import('../tool/google-doctor.mjs');
+  assert.match(explainError('Gmail MCP API has not been used in project 983102834503 before or it is disabled.'), /Gmail MCP API.*שלב 1/);
+  assert.match(explainError('Drive MCP API has not been used in project 1 before'), /Drive MCP API/);
+  assert.match(explainError('invalid_token'), /AI-powered agent/);
+  assert.match(explainError('Request had insufficient authentication scopes.'), /--agent-client/);
+  assert.equal(explainError('some other failure'), '');
+});
+
+test('each official server carries the token file it was built from, even when two files share an address', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gofile-'));
+  const tok = (email, scope) => JSON.stringify({ client_id: 'c', client_secret: 's', refresh_token: 'r', email, scope });
+  fs.writeFileSync(path.join(root, 'google-agent-token.json'), tok('', 'https://www.googleapis.com/auth/gmail.readonly'));
+  fs.writeFileSync(path.join(root, 'google-agent-token-b@x.com.json'), tok('', 'https://www.googleapis.com/auth/gmail.readonly'));
+  try {
+    const { accounts, mcpServers } = officialServers(root, { helper: 'h.mjs' });
+    assert.deepEqual(accounts.map((a) => path.basename(a.file)), ['google-agent-token.json', 'google-agent-token-b@x.com.json']);
+    for (const a of accounts) assert.ok(mcpServers[a.server].headersHelper.includes(path.basename(a.file)));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('importing the doctor does not load the bot .env', () => {
+  // A fresh process, so nothing else has set these yet; only which keys exist is printed.
+  const doctor = new URL('../tool/google-doctor.mjs', import.meta.url).href;
+  const code = `const k=['GOOGLE_DEFAULT_ACCOUNT','CLAUDE_CODE_OAUTH_TOKEN','CLAUDE_EXE'];`
+    + `for (const x of k) delete process.env[x]; await import(${JSON.stringify(doctor)});`
+    + `console.log(JSON.stringify(k.filter(x=>x in process.env)));`;
+  const env = { ...process.env };
+  for (const x of ['GOOGLE_DEFAULT_ACCOUNT', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_EXE']) delete env[x];
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout.trim()), []);
+});
