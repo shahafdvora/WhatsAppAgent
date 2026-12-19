@@ -51,7 +51,7 @@ import { installCrashHandlers, makeLog } from './logging.js';
 import { clearIncidents, incidentMessage, readIncidents, recordIncident } from './incident.js';
 import { fullNotice, makeQueue, waitNotice } from './queue.js';
 import {
-  addJob, addOpen, addTask, appendMemory, backgroundReply, briefDue, selfDescription, cancelTask, carryNotice, checkDue, closeOpen,
+  addJob, addOpen, addTask, appendMemory, backgroundReply, briefDue, briefRetryDue, israelClock, nextBriefRetry, selfDescription, cancelTask, carryNotice, checkDue, closeOpen,
   dueTask, fillTemplate, finishJob, israelNow, openBlock, parseCommand, parseUrgent, proactiveConfig, proactiveState,
   readMemory, recordUrgent, statusLines, takeMarkers, taskRan, tasksList, urgentAllowed, validateTask, weekActivity,
   weeklyDue, whenLabel, withAlerts,
@@ -861,36 +861,75 @@ async function groupsUnanswered() {
   return out.length ? `💬 *שאלות בקבוצות שמחכות יותר מ-24 שעות:*\n${out.join('\n\n')}` : null;
 }
 
-/** The morning brief, in the owner's own session, with read-only tools. */
-async function runBrief(sock, { manual = false } = {}) {
+/**
+ * The morning brief, in the owner's own session, with read-only tools, then
+ * the groups and the mail. A part that fails is tried again later today
+ * (proactive.js: nextBriefRetry), and only that part: a retry never sends
+ * twice what already arrived. retry is p.briefRetry when this is such a try.
+ */
+async function runBrief(sock, { manual = false, retry = null } = {}) {
   const p = proactiveState(state);
   const jid = ownerJid();
+  const today = israelNow().date;
+  const parts = retry ? retry.parts : ['brief', 'groups', 'mail'];
   // Marked first: a brief that fails must not be retried every minute all morning.
-  if (!manual) {
-    p.lastBriefDate = israelNow().date;
+  if (!manual && !retry) p.lastBriefDate = today;
+  if (retry) p.briefRetry = null; // this try is taken; a new failure sets the next one
+  if (!manual || retry) saveState();
+  log(manual ? 'brief: asked for' : retry ? `brief: retry ${retry.tries} (${parts.join(', ')})` : 'brief: morning');
+  const failed = [];
+  let lastError = '';
+
+  if (parts.includes('brief')) {
+    await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+    try {
+      const prompt = fillTemplate(readTemplate('brief-prompt.md'), {
+        today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p),
+      });
+      const reply = await askOwner(jid, prompt, { readOnly: true });
+      await deliver(sock, jid, backgroundReply(reply), { web: false });
+    } catch (e) {
+      log('brief failed:', e.message);
+      failed.push('brief');
+      lastError = e.message;
+    } finally {
+      await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+    }
+  }
+  if (parts.includes('groups')) {
+    const groups = await groupsUnanswered().catch((e) => log('group unanswered failed:', e.message));
+    if (groups) for (const chunk of splitReply(groups).chunks) await send(sock, jid, { text: chunk });
+  }
+  if (parts.includes('mail')) {
+    let mail = null;
+    try {
+      mail = await mailDigest();
+    } catch (e) {
+      log('mail digest failed:', e.message);
+      failed.push('mail');
+      lastError ||= e.message;
+    }
+    if (mail) for (const chunk of splitReply(mail).chunks) await send(sock, jid, { text: chunk });
+  }
+  if (!failed.length) return;
+
+  const what = failed.length === 2 ? 'התדריך והמייל' : failed[0] === 'brief' ? 'התדריך' : 'בדיקת המייל של התדריך';
+  const reason = lastError.slice(0, 160);
+  const tries = (retry?.tries || 0) + 1;
+  const at = manual ? null : nextBriefRetry(lastError, { tries });
+  if (at) {
+    p.briefRetry = { date: today, at, tries, parts: failed };
     saveState();
-  }
-  log(manual ? 'brief: asked for' : 'brief: morning');
-  await sock.sendPresenceUpdate('composing', jid).catch(() => {});
-  try {
-    const prompt = fillTemplate(readTemplate('brief-prompt.md'), {
-      today: todayLabel(), memory: readMemory(ROOT), open: openBlock(p),
+    log(`brief: will retry ${failed.join(', ')} at ${israelClock(at)}`);
+    // One message for the first failure; a later one that is retried again stays quiet.
+    if (tries === 1) await send(sock, jid, { text: `⚠️ לא הצלחתי להכין את ${what} (${reason}). אנסה שוב ב-${israelClock(at)}.` });
+  } else {
+    await send(sock, jid, {
+      text: manual
+        ? `לא הצלחתי להכין את ${what}: ${reason}`
+        : `⚠️ לא הצלחתי להכין את ${what} גם אחרי ${tries} ניסיונות (${reason}). /תדריך מריץ אותו שוב.`,
     });
-    const reply = await askOwner(jid, prompt, { readOnly: true });
-    await deliver(sock, jid, backgroundReply(reply), { web: false });
-  } catch (e) {
-    log('brief failed:', e.message);
-    await send(sock, jid, { text: `לא הצלחתי להכין את התדריך: ${e.message.slice(0, 200)}` });
-  } finally {
-    await sock.sendPresenceUpdate('paused', jid).catch(() => {});
   }
-  const groups = await groupsUnanswered().catch((e) => log('group unanswered failed:', e.message));
-  if (groups) for (const chunk of splitReply(groups).chunks) await send(sock, jid, { text: chunk });
-  const mail = await mailDigest().catch((e) => {
-    log('mail digest failed:', e.message);
-    return `📧 לא הצלחתי לבדוק את המייל: ${e.message.slice(0, 200)}`;
-  });
-  if (mail) for (const chunk of splitReply(mail).chunks) await send(sock, jid, { text: chunk });
 }
 
 /** The weekly summary with lessons learned, like the brief: read-only, in the owner's conversation. */
@@ -1170,15 +1209,17 @@ function proactiveTick() {
   const p = proactiveState(state);
   // One at a time, in this order: the brief, the weekly summary, a scheduled task, a check.
   const brief = briefDue(p, proactive);
-  const weekly = !brief && weeklyDue(p, proactive);
-  const task = brief || weekly ? null : dueTask(p, proactive);
-  const due = brief ? 'brief' : weekly ? 'weekly' : task ? 'task' : checkDue(p, proactive) ? 'check' : null;
+  const retry = !brief && briefRetryDue(p, proactive);
+  const weekly = !brief && !retry && weeklyDue(p, proactive);
+  const task = brief || retry || weekly ? null : dueTask(p, proactive);
+  const due = brief ? 'brief' : retry ? 'retry' : weekly ? 'weekly' : task ? 'task' : checkDue(p, proactive) ? 'check' : null;
   if (!due) return;
   const sock = liveSock;
   proactiveBusy = true;
   queue.add(async () => {
     try {
       if (due === 'brief') await runBrief(sock);
+      else if (due === 'retry') await runBrief(sock, { retry: p.briefRetry });
       else if (due === 'weekly') await runWeekly(sock);
       else if (due === 'task') await runTask(sock, task);
       else await runUrgentCheck(sock);

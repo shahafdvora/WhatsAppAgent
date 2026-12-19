@@ -302,3 +302,38 @@ test('the agent is told everything it can do, from what is really connected', ()
   assert.doesNotMatch(bare, /יומן Google|מייל:|דרייב:|סקילים/, 'nothing promised that is not connected');
   assert.match(selfDescription(proactiveState({}), proactiveConfig({ PROACTIVE: 'off' }), { servers: ['mentally-coach'] }), /כל מה שאתה יודע[\s\S]*כבוי/);
 });
+
+test('a failed brief: retry after the usage limit resets, else in half an hour, never at night', async () => {
+  const { nextBriefRetry, limitResetMinutes, briefRetryDue, israelClock, BRIEF_RETRIES } = await import('../src/proactive.js');
+  // 07:30 in Israel on 17/12/2026 (UTC+2)
+  const at0730 = Date.UTC(2026, 11, 17, 5, 30);
+  const limit = "You've hit your weekly limit · resets 5pm (Asia/Jerusalem)";
+  assert.equal(limitResetMinutes(limit), 17 * 60);
+  assert.equal(limitResetMinutes('resets 5:30 pm'), 17 * 60 + 30);
+  assert.equal(limitResetMinutes('resets 9am'), 9 * 60);
+  assert.equal(limitResetMinutes('Connection Closed'), null);
+  assert.equal(israelClock(nextBriefRetry(limit, { now: at0730 })), '17:05', 'a few minutes after the limit resets');
+  assert.equal(israelClock(nextBriefRetry('timeout', { now: at0730 })), '08:00', 'anything else: half an hour');
+  assert.equal(nextBriefRetry('timeout', { now: at0730, tries: BRIEF_RETRIES + 1 }), null, 'tries run out');
+  assert.equal(nextBriefRetry('resets 11pm', { now: at0730 }), null, 'not after 21:00');
+  assert.equal(nextBriefRetry('timeout', { now: Date.UTC(2026, 11, 17, 18, 45) }), null, '20:45 + 30 min is past 21:00');
+
+  const cfg = proactiveConfig({});
+  const p = proactiveState({});
+  p.briefRetry = { date: '2026-12-17', at: at0730 + 30 * 60e3, tries: 1, parts: ['brief'] };
+  assert.equal(briefRetryDue(p, cfg, at0730), false, 'not yet');
+  assert.equal(briefRetryDue(p, cfg, at0730 + 31 * 60e3), true);
+  assert.equal(briefRetryDue(p, cfg, at0730 + 24 * 3600e3), false, 'a retry from yesterday is dropped');
+  p.paused = true;
+  assert.equal(briefRetryDue(p, cfg, at0730 + 31 * 60e3), false, 'paused means no retry');
+  assert.equal(briefRetryDue(proactiveState({}), cfg, at0730), false);
+  assert.equal(briefRetryDue(p, proactiveConfig({ PROACTIVE: 'off' }), at0730 + 31 * 60e3), false);
+});
+
+test('a pending retry shows in /סטטוס and the agent knows retries exist', () => {
+  const cfg = proactiveConfig({});
+  const p = proactiveState({});
+  p.briefRetry = { date: '2026-12-17', at: Date.UTC(2026, 11, 17, 15, 5), tries: 1, parts: ['brief'] };
+  assert.match(String(statusLines(p, cfg, '', Date.UTC(2026, 11, 17, 6))), /נכשל, ניסיון חוזר ב-17:05/);
+  assert.match(selfDescription(p, cfg, {}), /ניסיונות חוזרים באותו יום/);
+});

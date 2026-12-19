@@ -62,6 +62,7 @@ export function proactiveState(state) {
   const p = state.proactive;
   p.paused ??= false;
   p.lastBriefDate ??= null;
+  p.briefRetry ??= null;
   p.lastWeeklyDate ??= null;
   p.lastCheckAt ??= 0;
   p.urgent ??= { date: null, count: 0 };
@@ -75,6 +76,51 @@ export function proactiveState(state) {
   p.closed ??= [];
   p.nextOpenId ??= 1;
   return p;
+}
+
+// A brief that failed is tried again, later the same day: at most this many
+// tries after the first, and never after this hour (a brief at night helps
+// nobody). Claude's usage limit names its reset time, so that wait is used;
+// anything else waits half an hour.
+export const BRIEF_RETRIES = 3;
+const BRIEF_RETRY_UNTIL = '21:00';
+const BRIEF_RETRY_WAIT_MIN = 30;
+
+/** The reset time a usage-limit error names ("resets 5pm", "resets 5:30 pm"), in minutes of the day, or null. */
+export function limitResetMinutes(message) {
+  const m = String(message || '').match(/resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  if (!m) return null;
+  let h = Number(m[1]) % 12;
+  if ((m[3] || '').toLowerCase() === 'pm') h += 12;
+  else if (!m[3]) h = Number(m[1]);
+  if (h > 23) return null;
+  return h * 60 + Number(m[2] || 0);
+}
+
+/**
+ * When to try a failed brief again: a time (ms) later today, or null when no
+ * try is left. tries counts the failed attempts so far, the first included.
+ */
+export function nextBriefRetry(error, { now = Date.now(), tries = 1 } = {}) {
+  if (tries > BRIEF_RETRIES) return null;
+  const { minutes } = israelNow(now);
+  const reset = limitResetMinutes(error);
+  let wait = BRIEF_RETRY_WAIT_MIN;
+  if (reset !== null && reset > minutes) wait = reset - minutes + 5; // a few minutes after the reset
+  if (minutes + wait >= toMinutes(BRIEF_RETRY_UNTIL)) return null;
+  return now + wait * 60 * 1000;
+}
+
+/** Whether a failed brief's next try is due now. */
+export function briefRetryDue(p, cfg, now = Date.now()) {
+  if (!cfg.enabled || p.paused || !p.briefRetry) return false;
+  return p.briefRetry.date === israelNow(now).date && now >= p.briefRetry.at;
+}
+
+/** HH:MM in Israel of a moment, for "I'll try again at …". */
+export function israelClock(ms) {
+  const m = israelNow(ms).minutes;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 }
 
 /** Whether the morning brief should go out now. */
@@ -413,7 +459,7 @@ export function statusLines(p, cfg, memory, now = Date.now()) {
   const { date } = israelNow(now);
   const lines = [
     p.paused ? '⏸️ *בדיקות הרקע מושהות.* /המשך כדי לחדש.' : '▶️ *בדיקות הרקע פעילות.*',
-    `תדריך בוקר: כל יום ב-${cfg.briefAt}${p.lastBriefDate === date ? ' (היום כבר נשלח)' : ''}.`,
+    `תדריך בוקר: כל יום ב-${cfg.briefAt}${p.briefRetry?.date === date ? ` (נכשל, ניסיון חוזר ב-${israelClock(p.briefRetry.at)})` : p.lastBriefDate === date ? ' (היום כבר נשלח)' : ''}.`,
     `סיכום שבועי עם לקחים: כל יום ${DAY_NAMES[cfg.weeklyDay]} ב-${cfg.weeklyAt}.`,
     cfg.checkEveryHours && cfg.maxUrgentPerDay
       ? `בדיקה דחופה: כל ${cfg.checkEveryHours} שעות בין ${cfg.checkFrom} ל-${cfg.checkTo}. נשלחו היום ${urgentToday(p, now)} מתוך ${cfg.maxUrgentPerDay}.`
@@ -451,7 +497,7 @@ export function selfDescription(p, cfg, {
     '## מה הגשר עושה בעצמו, כפי שהוא מוגדר עכשיו',
     'הגשר כותב את זה מההגדרות האמיתיות שלו ומעדכן כשמשהו משתנה. כששחף שואל מתי או מה, ענה מכאן.',
     p.paused ? '• מצב: *מושהה*. שום דבר מהרשימה לא נשלח עד ששחף כותב /המשך.' : '• מצב: פעיל.',
-    `• תדריך בוקר: כל יום ב-${cfg.briefAt} (אם הבוט היה למטה, נשלח באיחור עד ${cfg.briefLateUntil}). ` +
+    `• תדריך בוקר: כל יום ב-${cfg.briefAt} (אם הבוט היה למטה, נשלח באיחור עד ${cfg.briefLateUntil}; אם נכשל, עד ${BRIEF_RETRIES} ניסיונות חוזרים באותו יום, עד ${BRIEF_RETRY_UNTIL}). ` +
       'בודק: מתאמנים שלא דיווחו אימון 5 ימים או יותר, יומני תזונה ריקים 3 ימים ברצף, תוכניות שמסתיימות השבוע, ' +
       'אירועים ביומן להיום ולמחר, ופריטים פתוחים שהגיע זמנם. אחריו הודעה על שאלות שלא נענו בקבוצות (אם יש)' +
       (mail ? ', והודעה על מייל שמחכה לתשובה.' : '.'),
