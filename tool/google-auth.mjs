@@ -16,14 +16,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { makeGmail } from '../src/gmail.js';
-import { DOCS_SCOPE, DRIVE_SCOPE, GMAIL_SCOPE, makeGoogleAuth, SCOPES, SHEETS_SCOPE, TOKEN_FILE } from '../src/google.js';
+import { DOCS_SCOPE, DRIVE_SCOPE, GMAIL_SCOPE, makeGoogleAuth, SCOPES as ALL_SCOPES, SHEETS_SCOPE, TOKEN_FILE } from '../src/google.js';
+import { AGENT_TOKEN_FILE } from '../src/google-official.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// --agent-client: the link for Google's MCP servers (GOOGLE_MCP_MODE=official,
+// src/google-official.js). It must be made with a separate OAuth client marked
+// "Use this client for an AI-powered agent", it asks only for read-only Gmail
+// and Drive, and it is saved as google-agent-token.json. The usual link
+// (google-token.json) is not touched, so local mode keeps working.
+const argv = process.argv.slice(2);
+const AGENT = argv.includes('--agent-client');
+const SCOPES = AGENT ? [GMAIL_SCOPE, DRIVE_SCOPE] : ALL_SCOPES;
+const FIRST_FILE = AGENT ? AGENT_TOKEN_FILE : TOKEN_FILE;
+const EXTRA_PREFIX = AGENT ? 'google-agent-token' : 'google-token';
 // The first account is google-token.json. Linking a different account adds
 // google-token-<address>.json beside it, so both stay linked; linking the same
 // account again replaces its own file.
 function outFor(email) {
-  const first = path.join(ROOT, TOKEN_FILE);
+  const first = path.join(ROOT, FIRST_FILE);
   let current = '';
   try {
     current = String(JSON.parse(fs.readFileSync(first, 'utf8')).email || '').toLowerCase();
@@ -31,7 +43,7 @@ function outFor(email) {
     return first;
   }
   if (!current || current === email.toLowerCase()) return first;
-  return path.join(ROOT, `google-token-${email.toLowerCase().replace(/[^a-z0-9@._+-]/g, '_')}.json`);
+  return path.join(ROOT, `${EXTRA_PREFIX}-${email.toLowerCase().replace(/[^a-z0-9@._+-]/g, '_')}.json`);
 }
 
 function fail(text) {
@@ -39,8 +51,8 @@ function fail(text) {
   process.exit(1);
 }
 
-const secretFile = process.argv[2];
-if (!secretFile) fail('Usage: npm run google-auth -- <client_secret_….json>');
+const secretFile = argv.find((a) => !a.startsWith('--'));
+if (!secretFile) fail('Usage: npm run google-auth -- [--agent-client] <client_secret_….json>');
 let client;
 try {
   const json = JSON.parse(fs.readFileSync(secretFile, 'utf8'));
@@ -96,7 +108,9 @@ const server = http.createServer(async (req, res) => {
     done(`חובר עבור ${email}: ${what}. אפשר לסגור את החלון.`);
     console.log(`\nConnected ${email}. Saved ${OUT}`);
     console.log(`Granted: ${granted.map((sc) => sc.split('/').pop()).join(', ')}`);
-    console.log('Now copy it to the server (see README, "Google").');
+    console.log(AGENT
+      ? 'Now copy it to the server (see README, "Google דרך שרתי ה-MCP של Google"), then run npm run doctor -- --google.'
+      : 'Now copy it to the server (see README, "Google").');
     server.close();
   } catch (e) {
     done('החיבור נכשל. הפרטים בחלון הפקודה.');

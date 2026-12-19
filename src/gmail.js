@@ -8,6 +8,7 @@
 // change trainee data. Same rule as the groups and the web.
 
 import { GMAIL_SCOPE, hasScope, makeGoogleAuth, takeLookups } from './google.js';
+import { agentHasScope, googleMode } from './google-official.js';
 
 export const SCOPE = GMAIL_SCOPE;
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -15,7 +16,8 @@ const MAX_BODY = 4000;
 const MAX_THREAD = 16000;
 
 /** Whether `npm run google-auth` was done, with Gmail, and its file copied here. */
-export const gmailConfigured = (root) => hasScope(root, GMAIL_SCOPE);
+// In official mode (src/google-official.js) the link is the agent token.
+export const gmailConfigured = (root) => (googleMode() === 'official' ? agentHasScope(root, GMAIL_SCOPE) : hasScope(root, GMAIL_SCOPE));
 
 /** A Gmail client. fetchImpl is replaceable for tests. */
 export function makeGmail(creds, { fetchImpl = fetch, now = Date.now } = {}) {

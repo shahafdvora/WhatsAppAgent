@@ -109,6 +109,32 @@
 
 ביטול: https://myaccount.google.com/permissions ← להסיר את האפליקציה. אחרי זה הבוט כותב שהחיבור פג.
 
+## Google דרך שרתי ה-MCP של Google (GOOGLE_MCP_MODE=official)
+
+מאז נובמבר 2026 ל-Google יש שרתי MCP רשמיים ל-Gmail ול-Drive, ומ-1 בפברואר 2027 היא מבקשת מסוכני AI לעבור דרכם
+ולא דרך ה-REST API. במצב official, הקריאה הנפרדת למייל ולדרייב עובדת מול השרתים של Google
+(`https://gmailmcp.googleapis.com/mcp/v1self` ו-`https://drivemcp.googleapis.com/mcp/v1self`) במקום `src/google-mcp.js`,
+עם כלי קריאה בלבד. כלי הכתיבה של Google חסומים בשמם, ו-v1self לא מציע בכלל שליחה, תשובה, העברה או שיתוף.
+עריכה בדרייב נשארת כמו היום: הצעה, ואז *כן ע<מספר>*.
+
+ברירת המחדל היא local, כלומר המצב הישן. חזרה אחורה = למחוק את המשתנה או לכתוב `GOOGLE_MCP_MODE=local` ולאתחל.
+
+1. ב-Google Cloud, באותו פרויקט: להפעיל **Gmail MCP API** ו-**Drive MCP API** (gmailmcp.googleapis.com,
+   drivemcp.googleapis.com).
+2. Google Auth Platform ← Clients ← Create client ← **Desktop app** ← לסמן **Use this client for an AI-powered agent**
+   ← להוריד את ה-JSON. בלי הסימון Google מחזירה invalid token.
+3. במחשב:
+   ```
+   npm run google-auth -- --agent-client "C:\Users\<you>\Downloads\client_secret_....json"
+   ```
+   נוצר `google-agent-token.json` (חשבון נוסף: `google-agent-token-<הכתובת>.json`). הקובץ הישן לא משתנה.
+4. בדיקה במחשב: `npm run doctor:google` (השרתים עצמם), ואז `npm run doctor:google -- --turn` (תור אמיתי של claude -p).
+5. להעתיק לשרת כמו את `google-token.json`, עם `chmod 600`, ולהוסיף ל-`.env` בשרת `GOOGLE_MCP_MODE=official`.
+
+החיבור נעשה בלי `claude mcp login`: לכל שרת יש headersHelper (`tool/google-mcp-headers.mjs`) שמחליף את ה-refresh token
+ב-access token לשעה ושומר אותו ליד הטוקן (`google-agent-token….json.access`, גם הוא מחוץ ל-git ול-deploy).
+בדיקה מקצה לקצה בלי חשבון: `node test/e2e/google-official-e2e.mjs`.
+
 ## הרצה על שרת Oracle (חינמי, 24/7)
 
 ראו [deploy/oracle/README.md](deploy/oracle/README.md): יצירת השרת, ואז סקריפט
@@ -126,6 +152,7 @@
 | `mcp.json` | נתיב מקומי |
 | `proactive-memory.md` | העדפות והחלטות של שחף לתדריך |
 | `google-token.json`, `client_secret*.json` | גישה למייל ולדרייב של שחף |
+| `google-agent-token*` | אותה גישה, לשרתי ה-MCP של Google |
 | `drive-pending.json` | עריכות בדרייב שמחכות לאישור |
 
 לעולם לא להוסיף אותם לריפו, גם לא כשהוא פרטי.

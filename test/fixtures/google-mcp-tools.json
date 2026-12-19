@@ -1,0 +1,230 @@
+{
+ "capturedAt": "2026-12-19",
+ "source": "tools/list of the v1self endpoints (no sign-in needed)",
+ "gmail": [
+  {
+   "name": "create_draft",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "update_draft",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "list_drafts",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "get_draft",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "get_thread",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "get_message",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "search_threads",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "label_thread",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "unlabel_thread",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "trash_thread",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "untrash_thread",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "mark_thread_spam",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "unmark_thread_spam",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "list_labels",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "label_message",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "update_message_labels",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "unlabel_message",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "trash_message",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "untrash_message",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "mark_message_spam",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "unmark_message_spam",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "create_label",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "create_filter",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "update_label",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "list_filters",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  }
+ ],
+ "drive": [
+  {
+   "name": "copy_file",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "create_file",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "download_file_content",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "get_file_metadata",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "get_file_permissions",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "get_shared_drive_metadata",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "list_file_revisions",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "list_recent_files",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "read_file_content",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "search_files",
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "trash_file",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  },
+  {
+   "name": "update_file",
+   "annotations": {
+    "readOnlyHint": false
+   }
+  }
+ ]
+}
