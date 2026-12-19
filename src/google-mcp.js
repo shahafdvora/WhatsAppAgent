@@ -292,8 +292,13 @@ async function main() {
   });
   if (!accounts.length) throw new Error('no Google account is linked (run npm run google-auth)');
   const editors = accounts.filter((a) => a.granted.includes(DRIVE_SCOPE));
+  // GOOGLE_PROPOSE_ONLY: official mode (src/google-official.js) reads mail and
+  // files through Google's servers, and this server only proposes edits.
+  const proposeOnly = process.env.GOOGLE_PROPOSE_ONLY === '1';
   const services = {
-    ...combineAccounts(accounts, defaultAccount(root)),
+    ...(proposeOnly
+      ? { accounts: combineAccounts(accounts, defaultAccount(root)).accounts }
+      : combineAccounts(accounts, defaultAccount(root))),
     // Only a lookup שחף started may propose (claude.js sets this), and only with editing granted.
     propose: process.env.GOOGLE_PROPOSE === '1' && editors.length && editingConfigured(root)
       ? makeProposer(root, editors, { defaultEmail: defaultAccount(root) })

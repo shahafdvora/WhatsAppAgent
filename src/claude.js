@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { editingConfigured } from './drive-edits.js';
+import { describeAccounts, googleMode, officialServers } from './google-official.js';
 import { inboxDir } from './inbox.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -19,6 +21,7 @@ const GROUP_PROMPT_FILE = path.join(ROOT, 'group-prompt.md');
 const WEB_PROMPT_FILE = path.join(ROOT, 'web-prompt.md');
 const GROUP_UNANSWERED_PROMPT_FILE = path.join(ROOT, 'group-unanswered-prompt.md');
 const GOOGLE_PROMPT_FILE = path.join(ROOT, 'google-prompt.md');
+const GOOGLE_OFFICIAL_PROMPT_FILE = path.join(ROOT, 'google-prompt-official.md');
 const TURN_TIMEOUT_MS = 6 * 60 * 1000;
 
 // Tools that change nothing. A voice message gets only these: a misheard name or
@@ -263,7 +266,8 @@ export function unansweredInGroup(prompt) {
  * שחף's typed approval). Only a lookup he started gets it; the brief's and
  * the checks' Google calls do not.
  */
-export function googleArgs({ propose = false } = {}) {
+export function googleArgs({ propose = false, root = ROOT, env = process.env } = {}) {
+  if (googleMode(env) === 'official') return officialGoogleArgs({ propose, root, env });
   const server = { command: process.execPath, args: [path.join(ROOT, 'src', 'google-mcp.js')] };
   if (propose) server.env = { GOOGLE_PROPOSE: '1' };
   return [
@@ -276,7 +280,41 @@ export function googleArgs({ propose = false } = {}) {
     '--system-prompt-file', GOOGLE_PROMPT_FILE,
   ];
 }
-export const GOOGLE_ARGS = googleArgs();
+/**
+ * GOOGLE_MCP_MODE=official: Google's own Gmail and Drive MCP servers
+ * (src/google-official.js), read tools only. A Drive edit is still only
+ * proposed, by src/google-mcp.js with nothing but the propose tools, and runs
+ * after שחף's "כן ע<n>" exactly as in local mode.
+ */
+function officialGoogleArgs({ propose, root, env }) {
+  // The helper is part of the bot's code; root is only where the tokens are.
+  const { mcpServers, allowed, disallowed, accounts } = officialServers(root, { helper: path.join(ROOT, 'tool', 'google-mcp-headers.mjs') });
+  if (propose && editingConfigured(root)) {
+    mcpServers.google = {
+      command: process.execPath,
+      args: [path.join(ROOT, 'src', 'google-mcp.js')],
+      env: { GOOGLE_PROPOSE: '1', GOOGLE_PROPOSE_ONLY: '1' },
+    };
+    allowed.push('mcp__google');
+  }
+  const args = [
+    '--mcp-config', JSON.stringify({ mcpServers }),
+    '--strict-mcp-config',
+    '--tools', '',
+    '--allowedTools', allowed.join(','),
+  ];
+  if (disallowed.length) args.push('--disallowedTools', disallowed.join(','));
+  args.push(
+    '--no-session-persistence',
+    '--model', env.GOOGLE_MODEL || 'sonnet',
+    '--system-prompt-file', GOOGLE_OFFICIAL_PROMPT_FILE,
+  );
+  const who = describeAccounts(accounts, env.GOOGLE_DEFAULT_ACCOUNT);
+  if (who) args.push('--append-system-prompt', who);
+  return args;
+}
+
+export const GOOGLE_ARGS = googleArgs({ env: {} });
 
 export async function askGoogle(text, { propose = false } = {}) {
   const res = await runOnce(text, googleArgs({ propose }));

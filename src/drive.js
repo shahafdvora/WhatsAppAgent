@@ -6,6 +6,7 @@
 // straight to the chat, never into the session with the fit-agent tools.
 
 import { DRIVE_SCOPE, hasScope, makeGoogleAuth, takeLookups } from './google.js';
+import { agentHasScope, googleMode } from './google-official.js';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const MAX_TEXT = 20000;
@@ -23,7 +24,8 @@ const EXPORT = {
 const TEXTLIKE = /^(text\/|application\/(json|xml|csv|x-yaml|yaml))/;
 
 /** Whether `npm run google-auth` was done, with Drive, and its file copied here. */
-export const driveConfigured = (root) => hasScope(root, DRIVE_SCOPE);
+// In official mode (src/google-official.js) the link is the agent token.
+export const driveConfigured = (root) => (googleMode() === 'official' ? agentHasScope(root, DRIVE_SCOPE) : hasScope(root, DRIVE_SCOPE));
 
 /** Pulls [[DRIVE: question]] out of a reply. */
 export const takeDriveQuestions = (reply) => takeLookups(reply, 'DRIVE');

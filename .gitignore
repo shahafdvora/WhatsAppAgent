@@ -24,6 +24,8 @@ incident.json
 proactive-memory.md
 # גישת קריאה לג׳ימייל ולדרייב של שחף. מפתח, לעולם לא לגיטהאב.
 google-token*.json
+# אותו דבר לשרתי ה-MCP של Google (GOOGLE_MCP_MODE=official), כולל ה-access token במטמון.
+google-agent-token*
 # עריכות בדרייב שמחכות לאישור של שחף.
 drive-pending.json
 drive-pending.json.tmp
