@@ -45,6 +45,10 @@ import { exportText, importId, MAX_FILE_BYTES, parseExport, shapeOf } from './im
 import { defaultSendable, safeOutputPath as safeOutputPathIn, splitReply } from './outbound.js';
 import { audioOf, MAX_VOICE_SECONDS, transcribe, voiceInstalled, warmUpVoice } from './voice.js';
 import { privateDetail, takeWebQuestions } from './web.js';
+import {
+  captionOf, describeOther, documentName, isPdf, MAX_PDF_BYTES, noAnswerKind, otherPrompt, pdfPrompt, savePdfPages, unwrap,
+} from './incoming.js';
+import { applyLogins, fitAgent, LOGIN_CHECK_MS, loginsDue, loginsLine, loginText, newLogins, readLogins } from './logins.js';
 import { describeMessage, imageOf, imagePrompt, saveIncomingImage } from './inbox.js';
 import { alreadyRunningMessage, banner, claimLock, EXIT_NO_RESTART, releaseLock } from './startup.js';
 import { installCrashHandlers, makeLog } from './logging.js';
@@ -1145,6 +1149,8 @@ function applyMarkers(reply, { typed }) {
     const t = cancelTask(p, id);
     done.push(t ? `🗑️ בוטלה משימה #${id}: ${t.title}.` : `⚠️ אין משימה #${id}.`);
   }
+  // Harmless and easy to undo, so a voice message may change it too.
+  for (const raw of m.logins) done.push(applyLogins(p, raw));
   for (const text of m.jobs) {
     const job = addJob(p, text);
     done.push(startJob(job)
@@ -1198,6 +1204,7 @@ function describeSelf() {
     editing: editingConfigured(ROOT),
     servers: mcpServerNames(),
     skills: skillList(),
+    logins: fitAgent(ROOT) ? loginsLine(proactiveState(state)) : '',
     defaultAccount: emails.includes(def) ? def : emails.length === 1 ? emails[0] : '',
     otherAccounts: emails,
   }));
@@ -1229,6 +1236,30 @@ function proactiveTick() {
       proactiveBusy = false;
     }
   });
+}
+
+// Beside the queue, not in it: no Claude call, and an answer in progress
+// should not hold up "X just signed in".
+let loginsBusy = false;
+async function loginsTick() {
+  const p = proactiveState(state);
+  const agent = fitAgent(ROOT);
+  if (!liveSock || loginsBusy || !agent || !state.ownerJid || !loginsDue(p, proactive)) return;
+  loginsBusy = true;
+  try {
+    const { fresh, commit } = newLogins(p, await readLogins(agent));
+    if (fresh.length) {
+      if (limiter.blockedUntil()) return; // send() would drop it quietly; the next check tells it
+      await send(liveSock, ownerJid(), { text: loginText(fresh) });
+      log(`login alert: ${fresh.length}`);
+    }
+    commit();
+    saveState();
+  } catch (e) {
+    log('login check failed:', e.message);
+  } finally {
+    loginsBusy = false;
+  }
 }
 
 /** /השהה, /המשך, /תדריך, /שבועי, /סטטוס, /משימות. */
@@ -1263,9 +1294,22 @@ const STABLE_MS = 60 * 1000;
 // One Claude call at a time, in arrival order — bounded, and visible.
 const queue = makeQueue();
 
+// A message WhatsApp could not decrypt normally arrives again within seconds.
+// If it did not, שחף should know it never got here.
+const RESEND_WAIT_MS = 90 * 1000;
+function askToResend(sock, jid, id, ts) {
+  setTimeout(() => {
+    if (state.handledIds?.includes(id)) return;
+    markHandled(id, ts);
+    log('a message was never decrypted', id);
+    send(liveSock || sock, jid, { text: `הודעה ששלחת ב-${israelClock(ts)} הגיעה אליי מוצפנת ולא נפתחה. אפשר לשלוח אותה שוב?` })
+      .catch((e) => log('reply failed:', e.message));
+  }, RESEND_WAIT_MS);
+}
+
 async function handle(sock, msg) {
   const jid = msg.key.remoteJid;
-  let text = textOf(msg.message);
+  let text = textOf(msg.message) || captionOf(msg.message);
   await sock.readMessages([msg.key]);
   // Before any work: a change must not be made when its answer can't be sent.
   if (await stoppedByLimit(sock, jid)) return;
@@ -1327,18 +1371,33 @@ async function handle(sock, msg) {
     }
   }
 
-  if (!prompt) {
-    await send(sock, jid, { text: 'אני מבין טקסט, תמונות והקלטות קוליות. סרטון — עדיין לא.' });
-    return;
-  }
-  if (/^\s*(\/new|חדש)[\s.]*$/.test(text)) {
+  // A PDF becomes page images. Anything else the agent cannot open is described
+  // to it, and it answers in its own words, by what was said so far.
+  let pdf = false;
+  const other = describeOther(msg.message);
+  if (doc && isPdf(doc)) {
+    await sock.sendPresenceUpdate('composing', jid);
+    try {
+      if (Number(String(doc.fileLength ?? 0)) > MAX_PDF_BYTES) throw new Error('הקובץ גדול מ-25MB');
+      const pages = await savePdfPages(ROOT, await downloadFile(sock, msg));
+      log(`<- pdf, ${pages.pages} page(s)`);
+      prompt = pdfPrompt(documentName(doc), pages, text);
+      pdf = true;
+    } catch (e) {
+      log('pdf failed:', e.message);
+      prompt = otherPrompt(`${other}, והגשר לא הצליח לפתוח אותו (${e.message.slice(0, 120)})`, text);
+    }
+  } else if (other) prompt = otherPrompt(other, text);
+  if (!prompt) return; // a voice note or photo path that already answered
+  const attached = !!(img || other);
+  if (!attached && /^\s*(\/new|חדש)[\s.]*$/.test(text)) {
     delete state.sessions[jid];
     saveState();
     await send(sock, jid, { text: 'התחלנו שיחה חדשה.' });
     return;
   }
   // "כן ע3" / "לא ע3": a Drive edit, handled here without the agent.
-  const approval = !img && parseApproval(text);
+  const approval = !attached && parseApproval(text);
   if (approval) {
     log('<- drive edit', approval.yes ? 'yes' : 'no', approval.id);
     if (jid !== ownerJid()) await send(sock, jid, { text: 'אישור עריכות בדרייב שמור לשחף.' });
@@ -1346,7 +1405,7 @@ async function handle(sock, msg) {
     else await runApproval(sock, jid, approval);
     return;
   }
-  const cmd = !audio && !img && parseCommand(text);
+  const cmd = !audio && !attached && parseCommand(text);
   if (cmd) {
     log('<- command', cmd);
     if (jid !== ownerJid()) {
@@ -1369,7 +1428,7 @@ async function handle(sock, msg) {
     // text never sits next to the fit-agent tools.
     // Group matching runs on שחף's own words only — never on the marker added
     // for a photo, and not at all when a photo arrived with no caption.
-    const group = text ? await findGroup(sock, text) : null;
+    const group = text && !other ? await findGroup(sock, text) : null;
     if (group) {
       const { chunks } = splitReply(await answerAboutGroup(group, text)); // no images from group answers
       for (const chunk of chunks) await send(sock, jid, { text: chunk });
@@ -1379,14 +1438,16 @@ async function handle(sock, msg) {
 
     const turn = audio ? `${VOICE_NOTE}\n${prompt}` : prompt;
     const isOwner = jid === ownerJid();
+    // A PDF is someone else's text: like a voice note, it cannot lead to a change by itself.
+    const readOnly = !!audio || pdf;
     // The owner's turns carry alerts and open items; anyone else's are plain.
     const reply = isOwner
-      ? await askOwner(jid, turn, { readOnly: !!audio, open: true })
-      : await askInSession(jid, turn, { readOnly: !!audio });
+      ? await askOwner(jid, turn, { readOnly, open: true })
+      : await askInSession(jid, turn, { readOnly });
     // Memory, open items, scheduled tasks and background jobs belong to the
     // owner: from another allowed number they are dropped, not acted on.
     const { text: answer, done } = isOwner
-      ? applyMarkers(reply, { typed: !audio })
+      ? applyMarkers(reply, { typed: !readOnly })
       : { text: takeMarkers(reply).text, done: [] };
     if (answer || !done.length) await deliver(sock, jid, answer, { google: isOwner });
     if (done.length) await send(sock, jid, { text: done.join('\n') });
@@ -1511,6 +1572,16 @@ async function start() {
         log('ignored unknown sender', jid, msg.key.remoteJidAlt || msg.key.senderPn || '');
         continue;
       }
+      // Reactions, edits, deletions and undecrypted messages are not answered.
+      // An undecrypted one comes again with the same id, so it is not marked.
+      const skip = noAnswerKind(msg.message);
+      if (skip) {
+        log(`no answer needed (${skip}):`, describeMessage(msg.message));
+        if (skip === 'silent') markHandled(msg.key.id, ts);
+        else if (msg.messageStubType === WAMessageStubType.CIPHERTEXT) askToResend(sock, jid, msg.key.id, ts);
+        continue;
+      }
+      msg.message = unwrap(msg.message);
       if (type !== 'notify') log('catching up on message from', new Date(ts).toLocaleString('he-IL'));
       markHandled(msg.key.id, ts);
       const { queued, ahead } = queue.add(() => handle(sock, msg));
@@ -1599,6 +1670,7 @@ setInterval(() => {
 
 if (proactive.enabled) {
   setInterval(proactiveTick, 60 * 1000);
+  setInterval(loginsTick, LOGIN_CHECK_MS);
   log(`proactive: brief at ${proactive.briefAt}, weekly on day ${proactive.weeklyDay} at ${proactive.weeklyAt}, `
     + `urgent checks every ${proactive.checkEveryHours}h (max ${proactive.maxUrgentPerDay}/day)`);
 }

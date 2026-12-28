@@ -34,7 +34,7 @@ const READ_ONLY_TOOLS = [
     'get_activity_log', 'get_adherence', 'get_nutrition', 'get_program', 'get_progress', 'get_progress_photos',
     'get_sets_by_muscle', 'get_sets_by_session', 'get_subscription_history', 'get_trainee', 'get_volume_by_muscle',
     'get_weight_history', 'intake_status', 'library_coverage', 'list_incoming_images', 'list_programs',
-    'list_snapshots', 'list_templates', 'list_trainees', 'preview_template', 'read_incoming_image',
+    'list_snapshots', 'list_templates', 'list_trainees', 'prepare_progress_photos', 'preview_template', 'read_incoming_image',
     'review_all_trainees', 'search_exercises', 'trainee_business_card', 'trainee_report_card',
   ].map((t) => `mcp__shahaf-fit-agent__${t}`),
   ...['get_guidelines', 'list_form_responses', 'get_form_response', 'render_report', 'render_image'].map((t) => `mcp__mentally-coach__${t}`),

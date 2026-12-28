@@ -256,13 +256,13 @@ export function appendMemory(root, notes, now = Date.now()) {
 
 // Every instruction the agent can give the bridge, other than [[WEB]],
 // [[IMAGE]] and [[FILE]]. Only a turn שחף started may use them.
-const MARKERS = ['REMEMBER', 'OPEN', 'CLOSED', 'SCHEDULE', 'CANCEL_TASK', 'JOB'];
+const MARKERS = ['REMEMBER', 'OPEN', 'CLOSED', 'SCHEDULE', 'CANCEL_TASK', 'JOB', 'LOGINS'];
 const MARKER_RE = new RegExp(`\\[\\[(${MARKERS.join('|')}):\\s*([\\s\\S]+?)\\s*\\]\\]`, 'g');
 
 /** Pulls every bridge marker out of a reply: { text, remember, open, closed, schedule, cancel, jobs }. */
 export function takeMarkers(reply) {
-  const out = { remember: [], open: [], closed: [], schedule: [], cancel: [], jobs: [] };
-  const key = { REMEMBER: 'remember', OPEN: 'open', CLOSED: 'closed', SCHEDULE: 'schedule', CANCEL_TASK: 'cancel', JOB: 'jobs' };
+  const out = { remember: [], open: [], closed: [], schedule: [], cancel: [], jobs: [], logins: [] };
+  const key = { REMEMBER: 'remember', OPEN: 'open', CLOSED: 'closed', SCHEDULE: 'schedule', CANCEL_TASK: 'cancel', JOB: 'jobs', LOGINS: 'logins' };
   const text = String(reply ?? '')
     .replace(MARKER_RE, (_, kind, body) => {
       out[key[kind]].push(kind === 'SCHEDULE' || kind === 'JOB' ? body.trim() : body.replace(/\s+/g, ' ').trim());
@@ -274,6 +274,7 @@ export function takeMarkers(reply) {
   out.open = out.open.filter(Boolean).slice(0, 5);
   out.closed = out.closed.map((c) => Number(String(c).replace(/^#/, ''))).filter(Number.isInteger).slice(0, 10);
   out.cancel = out.cancel.map((c) => Number(String(c).replace(/^#/, ''))).filter(Number.isInteger).slice(0, 10);
+  out.logins = out.logins.filter(Boolean).slice(0, 5);
   out.schedule = out.schedule.slice(0, 3);
   out.jobs = out.jobs.filter(Boolean).map((j) => j.slice(0, 2000)).slice(0, 2);
   return { text, ...out };
@@ -484,7 +485,7 @@ export function statusLines(p, cfg, memory, now = Date.now()) {
  * conversation once, like any change to prompt.md.
  */
 export function selfDescription(p, cfg, {
-  mail = false, drive = false, editing = false, defaultAccount = '', otherAccounts = [], servers = [], skills = [],
+  mail = false, drive = false, editing = false, defaultAccount = '', otherAccounts = [], servers = [], skills = [], logins = '',
 } = {}) {
   const abilities = capabilities({ mail, drive, editing, defaultAccount, otherAccounts, servers, skills });
   if (!cfg.enabled) {
@@ -507,6 +508,7 @@ export function selfDescription(p, cfg, {
       : '• בדיקות דחופות: כבויות.',
     `• סיכום שבועי עם לקחים: כל יום ${DAY_NAMES[cfg.weeklyDay]} ב-${cfg.weeklyAt}: העסק, המתאמנים והעבודה של שחף מול השבוע שלפני` +
       `${google ? ', וחלק נפרד ממייל ודרייב' : ''}.`,
+    ...(logins ? [logins] : []),
     `• ${tasksList(p).replace(/\n/g, '\n  ')}`,
   ];
   if (google) {
@@ -536,7 +538,7 @@ export function capabilities({ mail, drive, editing, defaultAccount, otherAccoun
   if (has('shahaf-fit-agent')) {
     lines.push(
       '• מתאמנים (shahaf-fit-agent): פרטים, תוכניות אימון, תזונה, משקל ותמונות התקדמות, היענות, נפח לפי שריר, ' +
-        'גרפים, דוחות, מנויים, סטטוס, פוש, עריכת תוכניות ויעדים, תבניות, וגיבוי וביטול שינוי (undo_last_change).',
+        'שליחת תמונות התקדמות ולפני/אחרי, גרפים, דוחות, מנויים, סטטוס, פוש, עריכת תוכניות ויעדים, תבניות, וגיבוי וביטול שינוי (undo_last_change).',
       '• מאגר המזון: חיפוש מוצר, בדיקת כפילויות והוספת מוצר מצילום תווית.',
       '• יומן Google (calendar_*): הצגת אירועים מכל היומנים ששותפו, ויצירה, הזזה ומחיקה אחרי אישור.',
       '• עסק: תמונת מצב, סיכון נטישה ודירוג מתאמנים לבדיקה.',
@@ -545,11 +547,11 @@ export function capabilities({ mail, drive, editing, defaultAccount, otherAccoun
   if (has('mentally-coach')) {
     lines.push(
       '• אבחון מנטלי (mentally-coach): הנחיות, שאלונים שמולאו ודוח אבחון.',
-      '• יצירת תמונה (render_image): תוכנית אימונים, תפריט, טבלה או סיכום כתמונת PNG מעוצבת.',
+      '• יצירת תמונה (render_image): תוכנית אימונים, תפריט, טבלה, סיכום או גרף חופשי (קו או עמודות, גם השוואה בין מתאמנים) כתמונה או כ-PDF.',
     );
   }
   lines.push(
-    '• תמונות: רואה תמונות ששחף שולח (תווית, צילום מסך, מסמך).',
+    '• תמונות וקבצים: רואה תמונות וקובצי PDF ששחף שולח (תווית, צילום מסך, מסמך, בדיקות).',
     '• הודעות קוליות: מתומללות אוטומטית. בתור של הקלטה יש רק כלים שקוראים.',
     '• חיפוש ברשת: דרך [[WEB: …]], בלי פרטים מזהים של מתאמנים.',
     '• קבוצות וואטסאפ: חיפוש במה שנכתב בקבוצות ושאלות שלא נענו.',
