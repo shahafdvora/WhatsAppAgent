@@ -9,7 +9,8 @@ import { getDocument, VerbosityLevel } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const [pdf, dir, prefix, max] = process.argv.slice(2);
 const home = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
-const asset = (name) => path.join(home, name) + path.sep;
+// pdfjs wants a trailing "/", on Windows too.
+const asset = (name) => `${path.join(home, name).replaceAll('\\', '/')}/`;
 const LONG_SIDE = 1600;
 
 const doc = await getDocument({
