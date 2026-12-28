@@ -37,7 +37,7 @@ const READ_ONLY_TOOLS = [
     'list_snapshots', 'list_templates', 'list_trainees', 'preview_template', 'read_incoming_image',
     'review_all_trainees', 'search_exercises', 'trainee_business_card', 'trainee_report_card',
   ].map((t) => `mcp__shahaf-fit-agent__${t}`),
-  ...['get_guidelines', 'list_form_responses', 'get_form_response', 'render_report'].map((t) => `mcp__mentally-coach__${t}`),
+  ...['get_guidelines', 'list_form_responses', 'get_form_response', 'render_report', 'render_image'].map((t) => `mcp__mentally-coach__${t}`),
 ];
 const ALL_TOOLS = ['mcp__shahaf-fit-agent', 'mcp__mentally-coach'];
 

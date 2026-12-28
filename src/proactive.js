@@ -542,7 +542,12 @@ export function capabilities({ mail, drive, editing, defaultAccount, otherAccoun
       '• עסק: תמונת מצב, סיכון נטישה ודירוג מתאמנים לבדיקה.',
     );
   }
-  if (has('mentally-coach')) lines.push('• אבחון מנטלי (mentally-coach): הנחיות, שאלונים שמולאו ודוח אבחון.');
+  if (has('mentally-coach')) {
+    lines.push(
+      '• אבחון מנטלי (mentally-coach): הנחיות, שאלונים שמולאו ודוח אבחון.',
+      '• יצירת תמונה (render_image): תוכנית אימונים, תפריט, טבלה או סיכום כתמונת PNG מעוצבת.',
+    );
+  }
   lines.push(
     '• תמונות: רואה תמונות ששחף שולח (תווית, צילום מסך, מסמך).',
     '• הודעות קוליות: מתומללות אוטומטית. בתור של הקלטה יש רק כלים שקוראים.',
